@@ -7,8 +7,12 @@ use egui::{
     Align, Align2, Button, Context, Frame, Id, Key, KeyboardShortcut, Layout, Margin, Modifiers,
     Order, Pos2, Rect, RichText, Rounding, Sense, Stroke, Vec2,
 };
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
+
+use printpdf::{BuiltinFont, Mm, PdfDocument};
+use std::fs::File;
+use std::io::BufWriter;
+use std::path::{Path, PathBuf};
 
 pub const SAMPLE: &str = "// PseudoRun - write pseudocode, then Run or Step.
 // Tab indents. Autocomplete appears as you type.
@@ -352,6 +356,9 @@ impl App {
         if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::CTRL, Key::S))) {
             self.save(false);
         }
+        if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::CTRL, Key::P))) {
+            self.export_pdf();
+        }
         if ctx.input_mut(|i| {
             i.consume_shortcut(&KeyboardShortcut::new(
                 Modifiers::CTRL | Modifiers::SHIFT,
@@ -485,6 +492,31 @@ impl App {
         }
     }
 
+    fn export_pdf(&mut self) {
+        let suggested = self
+            .path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|s| format!("{}.pdf", s.to_string_lossy()))
+            .unwrap_or_else(|| "program.pdf".to_string());
+
+        let Some(mut chosen) = rfd::FileDialog::new()
+            .add_filter("PDF", &["pdf"])
+            .set_file_name(suggested)
+            .save_file()
+        else {
+            return;
+        };
+        if chosen.extension().is_none() {
+            chosen.set_extension("pdf");
+        }
+
+        match write_pdf(&chosen, &self.document_name(), &self.source) {
+            Ok(()) => self.toast("Exported PDF.", false),
+            Err(e) => self.toast(format!("Could not export PDF: {e}"), true),
+        }
+    }
+
     fn topbar_ui(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         let rect = ui.max_rect();
         ui.painter().hline(
@@ -553,6 +585,15 @@ impl App {
                 {
                     self.save(false);
                 }
+
+                if ui
+                    .add(soft_button("PDF", theme))
+                    .on_hover_text("Export as PDF (Ctrl+P)")
+                    .clicked()
+                {
+                    self.export_pdf();
+                }
+
                 if ui
                     .add(soft_button("Open", theme))
                     .on_hover_text("Open (Ctrl+O)")
@@ -729,4 +770,52 @@ fn logo(ui: &mut egui::Ui, theme: &Theme) {
         [elbow, Pos2::new(bottom.center().x, bottom.top())],
         Stroke::new(1.4_f32, a),
     );
+}
+
+fn write_pdf(path: &Path, title: &str, source: &str) -> Result<(), String> {
+    const PAGE_W: f32 = 210.0; // A4
+    const PAGE_H: f32 = 297.0;
+    const MARGIN: f32 = 20.0;
+    const FONT_PT: f32 = 10.0;
+    const LINE_MM: f32 = 5.0;
+    const COLS: usize = 80; // Courier 10pt is ~2.12mm per char, so 80 columns fit in 170mm
+
+    let (doc, page, layer) = PdfDocument::new(title, Mm(PAGE_W), Mm(PAGE_H), "Layer 1");
+    let font = doc
+        .add_builtin_font(BuiltinFont::Courier)
+        .map_err(|e| e.to_string())?;
+
+    let mut current = doc.get_page(page).get_layer(layer);
+    let mut y = PAGE_H - MARGIN;
+
+    for line in source.lines() {
+        // Tabs become spaces, and anything outside Latin-1 becomes '?'
+        // because the built-in PDF font can't draw it.
+        let chars: Vec<char> = line
+            .replace('\t', "    ")
+            .chars()
+            .map(|c| if (c as u32) < 256 { c } else { '?' })
+            .collect();
+
+        let rows: Vec<String> = if chars.is_empty() {
+            vec![String::new()]
+        } else {
+            chars.chunks(COLS).map(|c| c.iter().collect()).collect()
+        };
+
+        for row in rows {
+            if y < MARGIN {
+                let (p, l) = doc.add_page(Mm(PAGE_W), Mm(PAGE_H), "Layer 1");
+                current = doc.get_page(p).get_layer(l);
+                y = PAGE_H - MARGIN;
+            }
+            if !row.is_empty() {
+                current.use_text(row, FONT_PT, Mm(MARGIN), Mm(y), &font);
+            }
+            y -= LINE_MM;
+        }
+    }
+
+    let file = File::create(path).map_err(|e| e.to_string())?;
+    doc.save(&mut BufWriter::new(file)).map_err(|e| e.to_string())
 }

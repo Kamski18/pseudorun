@@ -1,6 +1,6 @@
 [package]
 name = "pseudorun"
-version = "1.0.1"
+version = "1.0.2"
 edition = "2024"
 description = "A fast desktop app that runs and steps Flowgorithm-style pseudocode."
 
@@ -8,6 +8,7 @@ description = "A fast desktop app that runs and steps Flowgorithm-style pseudoco
 eframe = "0.29.1"
 egui = "0.29.1"
 rfd = "0.14"
+printpdf = "0.7"
 
 [build-dependencies]
 winres = "0.1"
