@@ -1,0 +1,15 @@
+[package]
+name = "pseudorun"
+version = "1.0.0"
+edition = "2024"
+description = "A fast desktop app that runs and steps Flowgorithm-style pseudocode."
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+
+[dependencies]
+eframe = "0.29.1"
+egui = "0.29.1"
+rfd = "0.14"
