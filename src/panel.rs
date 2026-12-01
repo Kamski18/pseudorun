@@ -353,6 +353,7 @@ impl App {
             ("F10", "Step one line"),
             ("Tab", "Indent (Shift+Tab dedents)"),
             ("Ctrl+Space", "Autocomplete"),
+            ("Tab", "Next autocomplete pick"),
             ("Ctrl+S", "Save"),
             ("Ctrl+Z", "Undo in editor"),
             ("Ctrl+O", "Open"),

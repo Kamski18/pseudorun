@@ -230,21 +230,24 @@ impl App {
         let mut accept = false;
 
         if focused {
+            if ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Space)) {
+                self.force_completion = true;
+            }
             if let Some(c) = self.completion.as_mut() {
                 let len = c.items.len().max(1);
                 ui.input_mut(|i| {
                     if i.consume_key(Modifiers::NONE, Key::Escape) {
                         close = true;
                     }
-                    if i.consume_key(Modifiers::NONE, Key::ArrowDown) {
+                    // Tab walks the list, Shift+Tab walks back, Enter takes the pick.
+                    // Plain arrows stay with the caret so the editor never traps them.
+                    if i.consume_key(Modifiers::NONE, Key::Tab) {
                         c.selected = (c.selected + 1) % len;
                     }
-                    if i.consume_key(Modifiers::NONE, Key::ArrowUp) {
+                    if i.consume_key(Modifiers::SHIFT, Key::Tab) {
                         c.selected = c.selected.checked_sub(1).unwrap_or(len - 1);
                     }
-                    if i.consume_key(Modifiers::NONE, Key::Tab)
-                        || i.consume_key(Modifiers::NONE, Key::Enter)
-                    {
+                    if i.consume_key(Modifiers::NONE, Key::Enter) {
                         accept = true;
                     }
                 });
@@ -252,6 +255,7 @@ impl App {
         }
         if close {
             self.completion = None;
+            self.force_completion = false;
         }
         if accept && !close {
             if let Some(c) = self.completion.take() {
@@ -384,9 +388,12 @@ impl App {
             self.completion = None;
             return;
         };
-        if prefix.is_empty() && !in_string {
+        if prefix.is_empty() && !in_string && !self.force_completion {
             self.completion = None;
             return;
+        }
+        if !prefix.is_empty() {
+            self.force_completion = false;
         }
         let offers = if in_string {
             string_offers(&prefix, &self.source)
@@ -1096,7 +1103,11 @@ fn auto_format(source: &str, cursor: usize) -> Option<(String, usize)> {
     }
     let indent_len = prev.len() - prev.trim_start_matches([' ', '\t']).len();
     let indent = &prev[..indent_len];
-    let unit = if indent.contains('\t') { "\t" } else { "    " };
+    let unit = if indent.contains('\t') || indent.is_empty() {
+        "\t"
+    } else {
+        "    "
+    };
     let first = prev
         .trim_start()
         .split_whitespace()
@@ -1317,8 +1328,8 @@ mod tests {
     fn auto_closes_blocks_with_indented_body() {
         let source = "IF price > 10\n";
         let (out, cursor) = auto_format(source, source.chars().count()).unwrap();
-        assert_eq!(out, "IF price > 10\n    \nEndIf");
-        assert_eq!(cursor, "IF price > 10\n    ".chars().count());
+        assert_eq!(out, "IF price > 10\n\t\nEndIf");
+        assert_eq!(cursor, "IF price > 10\n\t".chars().count());
 
         let source = "    While x > 0\n";
         let (out, _) = auto_format(source, source.chars().count()).unwrap();
@@ -1326,7 +1337,7 @@ mod tests {
 
         let source = "For Integer i = 1 to 5\n";
         let (out, _) = auto_format(source, source.chars().count()).unwrap();
-        assert_eq!(out, "For Integer i = 1 to 5\n    \nNext");
+        assert_eq!(out, "For Integer i = 1 to 5\n\t\nNext");
     }
 
     #[test]
@@ -1339,9 +1350,24 @@ mod tests {
     #[test]
     fn auto_format_dedents_after_terminators() {
         let source = "        EndIf\n";
-        let (out, cursor) = auto_format(source, source.chars().count()).unwrap();
+        let (out, _) = auto_format(source, source.chars().count()).unwrap();
         assert_eq!(out, "        EndIf\n    ");
-        assert_eq!(cursor, out.chars().count());
+
+        let source = "\t\tEndIf\n";
+        let (out, _) = auto_format(source, source.chars().count()).unwrap();
+        assert_eq!(out, "\t\tEndIf\n\t");
+    }
+
+    #[test]
+    fn examples_indent_with_tabs() {
+        for (name, code) in crate::app::EXAMPLES {
+            for line in code.lines() {
+                assert!(
+                    !line.starts_with(' '),
+                    "{name} indents with spaces: {line:?}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -20,7 +20,6 @@ if ($Uninstall) {
 
 New-Item -ItemType Directory -Force -Path $installDir | Out-Null
 Copy-Item (Join-Path $PSScriptRoot "$appName.exe") $installDir -Force
-Copy-Item $PSCommandPath $installDir -Force
 
 $target = Join-Path $installDir "$appName.exe"
 $shell = New-Object -ComObject WScript.Shell

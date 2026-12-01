@@ -18,6 +18,7 @@ try {
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 Copy-Item (Join-Path $root "target\release\pseudorun.exe") (Join-Path $stage "PseudoRun.exe")
+Copy-Item (Join-Path $dist "icon.ico") $stage
 Copy-Item (Join-Path $PSScriptRoot "install.ps1") $stage
 
 $sed = Join-Path $dist "PseudoRun.sed"

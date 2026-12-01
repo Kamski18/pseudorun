@@ -57,8 +57,8 @@ Text can use `"double"` or `'single'` quotes, `&` joins text, and `//` starts a 
 | --- | --- |
 | F5 / Ctrl+Enter | Run |
 | F10 | Step one line |
-| Tab / Shift+Tab | Indent / outdent |
 | Ctrl+Space | Autocomplete |
+| Tab / Shift+Tab | Indent / outdent, or move through autocomplete when it is open |
 | Ctrl+S / Ctrl+Shift+S | Save / Save as |
 | Ctrl+O / Ctrl+N | Open / New |
 | Ctrl+Z | Undo |
