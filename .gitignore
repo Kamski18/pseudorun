@@ -1,2 +1,7 @@
 /target
 /dist
+
+# Local agent tooling and installed skills
+.agents/
+.claude/
+skills-lock.json
