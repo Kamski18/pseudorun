@@ -15,7 +15,7 @@ Built in Rust with an immediate-mode UI, so it starts instantly and stays respon
 
 ## Install
 
-Download `PseudoRun-Setup.exe` and run it. No administrator rights are needed.
+Download `PseudoRun-Setup.exe` from the [latest release](https://github.com/Kamski18/pseudorun/releases/latest) and run it. No administrator rights are needed.
 
 It installs per user to `%LOCALAPPDATA%\Programs\PseudoRun`, adds a Start Menu shortcut, and appears in *Apps & features* for removal.
 
