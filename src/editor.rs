@@ -129,8 +129,6 @@ struct SynPalette {
     comment: Color32,
     text: Color32,
     punct: Color32,
-    active_bg: Color32,
-    error_bg: Color32,
 }
 
 impl App {
@@ -196,28 +194,10 @@ impl App {
             _ => None,
         };
         let marked_line = error.or(problem_line);
-        let palette = SynPalette {
-            keyword: theme.accent,
-            string: theme.syn_string,
-            number: theme.syn_number,
-            builtin: theme.syn_builtin,
-            comment: theme.faint,
-            text: theme.text,
-            punct: theme.muted,
-            active_bg: theme::alpha(theme.accent, 20),
-            error_bg: theme::alpha(theme.error, 24),
-        };
+        let palette = palette_for(theme);
         let font_for_layout = font.clone();
         let mut layouter = move |ui: &Ui, text: &str, wrap_width: f32| {
-            layout_source(
-                ui,
-                text,
-                font_for_layout.clone(),
-                palette,
-                active,
-                marked_line,
-                wrap_width,
-            )
+            layout_source(ui, text, font_for_layout.clone(), palette, wrap_width)
         };
 
         let editor_id = Id::new("source_editor");
@@ -274,6 +254,9 @@ impl App {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.set_min_height((card.height() - 4.0).max(40.0));
+                // Shapes added here are painted under the text that follows.
+                let band_active = ui.painter().add(Shape::Noop);
+                let band_error = ui.painter().add(Shape::Noop);
                 let out = ui
                     .scope(|ui| {
                         // The placeholder is only a hint, so keep it far fainter than real code.
@@ -312,6 +295,16 @@ impl App {
                     active,
                     error,
                     problem_line,
+                );
+                draw_bands(
+                    ui,
+                    &out,
+                    theme,
+                    card,
+                    active,
+                    marked_line,
+                    band_active,
+                    band_error,
                 );
                 if let Some((line, message)) = &diagnostic {
                     draw_diagnostic(ui, &out, theme, card, &self.source, &font, *line, message);
@@ -808,79 +801,97 @@ fn line_text_range(source: &str, line: usize) -> Option<(usize, usize)> {
     None
 }
 
-fn layout_source(
+fn palette_for(theme: &Theme) -> SynPalette {
+    SynPalette {
+        keyword: theme.accent,
+        string: theme.syn_string,
+        number: theme.syn_number,
+        builtin: theme.syn_builtin,
+        comment: theme.faint,
+        text: theme.text,
+        punct: theme.muted,
+    }
+}
+
+/// Paints the active step and the failing line as full-width bands behind the code.
+fn draw_bands(
     ui: &Ui,
-    text: &str,
-    font: FontId,
-    palette: SynPalette,
+    out: &egui::text_edit::TextEditOutput,
+    theme: &Theme,
+    card: Rect,
     active: Option<usize>,
     error: Option<usize>,
-    wrap_width: f32,
-) -> Arc<Galley> {
-    let mut job = LayoutJob::default();
-    job.wrap.max_width = wrap_width;
-    let mut line = 1usize;
-    let mut i = 0usize;
+    active_idx: egui::layers::ShapeIdx,
+    error_idx: egui::layers::ShapeIdx,
+) {
+    let mut active_shapes: Vec<Shape> = Vec::new();
+    let mut error_shapes: Vec<Shape> = Vec::new();
+    let mut line_no = 1usize;
 
-    while i < text.len() {
-        let ch = text[i..].chars().next().unwrap();
-        let bg = if Some(line) == error {
-            palette.error_bg
-        } else if Some(line) == active {
-            palette.active_bg
-        } else {
-            Color32::TRANSPARENT
-        };
-        let mut fmt = TextFormat {
-            font_id: font.clone(),
-            color: palette.text,
-            background: bg,
-            ..Default::default()
-        };
-
-        if ch == '\n' {
-            job.append(
-                "\n",
-                0.0,
-                TextFormat {
-                    font_id: font.clone(),
-                    ..Default::default()
-                },
-            );
-            line += 1;
-            i += 1;
-            continue;
+    for row in &out.galley.rows {
+        let rect = row.rect.translate(out.galley_pos.to_vec2());
+        let band = Rect::from_min_max(
+            Pos2::new(card.left() + 4.0, rect.top()),
+            Pos2::new(card.right() - 4.0, rect.bottom()),
+        );
+        if Some(line_no) == error {
+            error_shapes.push(Shape::rect_filled(
+                band,
+                Rounding::same(3.0),
+                theme::alpha(theme.error, 26),
+            ));
+        } else if Some(line_no) == active {
+            // Paper's accent is dark, so the same alpha would read as almost nothing there.
+            let alpha = if theme.mode == crate::theme::Mode::Paper {
+                42
+            } else {
+                26
+            };
+            active_shapes.push(Shape::rect_filled(
+                band,
+                Rounding::same(3.0),
+                theme::alpha(theme.accent, alpha),
+            ));
         }
-        if text[i..].starts_with("//") {
-            let end = text[i..].find('\n').map(|n| i + n).unwrap_or(text.len());
-            fmt.color = palette.comment;
-            job.append(&text[i..end], 0.0, fmt);
-            i = end;
-            continue;
+        if row.ends_with_newline {
+            line_no += 1;
+        }
+    }
+
+    let painter = ui.painter();
+    painter.set(active_idx, Shape::Vec(active_shapes));
+    painter.set(error_idx, Shape::Vec(error_shapes));
+}
+
+/// One line split into coloured runs, using the editor's syntax rules.
+fn line_runs(line: &str, p: &SynPalette) -> Vec<(String, Color32)> {
+    let mut runs: Vec<(String, Color32)> = Vec::new();
+    let mut i = 0usize;
+    while i < line.len() {
+        let ch = line[i..].chars().next().unwrap();
+        if line[i..].starts_with("//") {
+            runs.push((line[i..].to_string(), p.comment));
+            break;
         }
         if ch == '"' || ch == '\'' {
             let quote = ch;
             let mut end = i + 1;
-            while end < text.len() {
-                let c = text[end..].chars().next().unwrap();
-                if c == '\n' {
-                    break;
-                }
+            while end < line.len() {
+                let c = line[end..].chars().next().unwrap();
                 end += c.len_utf8();
                 if c == quote {
                     break;
                 }
             }
-            fmt.color = palette.string;
-            job.append(&text[i..end], 0.0, fmt);
+            runs.push((line[i..end].to_string(), p.string));
             i = end;
             continue;
         }
         if ch.is_ascii_digit() {
             let mut end = i;
             let mut dot = false;
-            while end < text.len() {
-                let c = text[end..].chars().next().unwrap();
+            while end < line.len() {
+                let c = line[end..].chars().next().unwrap();
                 if c.is_ascii_digit() {
                     end += 1;
                 } else if c == '.' && !dot {
@@ -890,39 +901,79 @@ fn layout_source(
                     break;
                 }
             }
-            fmt.color = palette.number;
-            job.append(&text[i..end], 0.0, fmt);
+            runs.push((line[i..end].to_string(), p.number));
             i = end;
             continue;
         }
         if ch.is_alphabetic() || ch == '_' {
             let mut end = i;
-            while end < text.len() {
-                let c = text[end..].chars().next().unwrap();
+            while end < line.len() {
+                let c = line[end..].chars().next().unwrap();
                 if c.is_alphanumeric() || c == '_' {
                     end += c.len_utf8();
                 } else {
                     break;
                 }
             }
-            let word = &text[i..end];
+            let word = &line[i..end];
             let lower = word.to_ascii_lowercase();
-            fmt.color = if KEYWORDS.contains(&lower.as_str()) {
-                palette.keyword
+            let color = if KEYWORDS.contains(&lower.as_str()) {
+                p.keyword
             } else if BUILTINS.contains(&lower.as_str()) {
-                palette.builtin
+                p.builtin
             } else {
-                palette.text
+                p.text
             };
-            job.append(word, 0.0, fmt);
+            runs.push((word.to_string(), color));
             i = end;
             continue;
         }
-
-        fmt.color = palette.punct;
         let end = i + ch.len_utf8();
-        job.append(&text[i..end], 0.0, fmt);
+        runs.push((line[i..end].to_string(), p.punct));
         i = end;
+    }
+    runs
+}
+
+/// Coloured runs for one line, for drawing outside the editor (PDF export).
+pub(crate) fn line_colors(line: &str, theme: &Theme) -> Vec<(String, Color32)> {
+    line_runs(line, &palette_for(theme))
+}
+
+fn layout_source(
+    ui: &Ui,
+    text: &str,
+    font: FontId,
+    palette: SynPalette,
+    wrap_width: f32,
+) -> Arc<Galley> {
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = wrap_width;
+    let lines: Vec<&str> = text.split('\n').collect();
+    let last = lines.len().saturating_sub(1);
+
+    for (index, line) in lines.iter().enumerate() {
+        for (run, color) in line_runs(line, &palette) {
+            job.append(
+                &run,
+                0.0,
+                TextFormat {
+                    font_id: font.clone(),
+                    color,
+                    ..Default::default()
+                },
+            );
+        }
+        if index < last {
+            job.append(
+                "\n",
+                0.0,
+                TextFormat {
+                    font_id: font.clone(),
+                    ..Default::default()
+                },
+            );
+        }
     }
 
     ui.fonts(|f| f.layout_job(job))

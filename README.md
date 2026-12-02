@@ -7,7 +7,8 @@ Built in Rust with an immediate-mode UI, so it starts instantly and stays respon
 ## Features
 
 - **Runs pseudocode directly** — Start/End, Declare, Set, Prompt/Read, Display, If/ElseIf/Else, While, For, and assignment.
-- **Step or run** — execute one line at a time (F10) or straight through (F5), with the active line highlighted.
+- **Step or run** — execute one line at a time (F10) or straight through (F5), with the active line highlighted. After a run, a progress bar under the editor lets you drag back through every step you have taken.
+- **Export** — save the program as pseudocode or as a PDF that keeps the editor's font and syntax colours.
 - **Console with input** — prompts pause the program and accept typed values; the console can be shrunk to a single line.
 - **Editor that helps** — Tab indentation, autocomplete for every keyword and variable, type hints, and automatic closing lines (End, EndIf, EndWhile, Next).
 - **Clear errors** — the failing line gets a wavy underline, its message beside it, and a plain-language fix hint in the inspector.
@@ -58,6 +59,7 @@ Text can use `"double"` or `'single'` quotes, `&` joins text, and `//` starts a 
 | F5 / Ctrl+Enter | Run |
 | F10 | Step one line |
 | Ctrl+Space | Autocomplete |
+| Ctrl+P | Export as PDF or pseudocode |
 | Tab / Shift+Tab | Indent / outdent, or move through autocomplete when it is open |
 | Ctrl+S / Ctrl+Shift+S | Save / Save as |
 | Ctrl+O / Ctrl+N | Open / New |

@@ -44,7 +44,44 @@ pub struct Machine {
     pub waiting: Option<Waiting>,
 }
 
+/// One point in a recorded run, so the progress bar can scrub back to it.
+#[derive(Clone)]
+pub struct Snapshot {
+    pub vars: BTreeMap<String, Value>,
+    pub console: Vec<Line>,
+    pub pc: usize,
+    pub status: Status,
+    pub active_line: Option<usize>,
+    pub error_line: Option<usize>,
+    pub steps: u64,
+    pub waiting: Option<Waiting>,
+}
+
 impl Machine {
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            vars: self.vars.clone(),
+            console: self.console.clone(),
+            pc: self.pc,
+            status: self.status,
+            active_line: self.active_line,
+            error_line: self.error_line,
+            steps: self.steps,
+            waiting: self.waiting.clone(),
+        }
+    }
+
+    pub fn restore(&mut self, s: &Snapshot) {
+        self.vars = s.vars.clone();
+        self.console = s.console.clone();
+        self.pc = s.pc;
+        self.status = s.status;
+        self.active_line = s.active_line;
+        self.error_line = s.error_line;
+        self.steps = s.steps;
+        self.waiting = s.waiting.clone();
+    }
+
     pub fn new(program: Program) -> Self {
         Machine {
             program,
@@ -60,6 +97,8 @@ impl Machine {
         }
     }
 
+    /// Convenience for tests; the app steps one line at a time so it can record a trail.
+    #[cfg(test)]
     pub fn run(&mut self, max_steps: usize) {
         for _ in 0..max_steps {
             if self.status != Status::Running {
@@ -518,5 +557,19 @@ EndFor
         );
         m.run(1000);
         assert_eq!(output(&m), vec!["1-1", "1-2", "2-1", "2-2"]);
+    }
+
+    #[test]
+    fn restore_rewinds_a_run() {
+        let mut m = machine("For Integer i = 1 to 3\n\tOutput i\nEndFor\n");
+        m.step();
+        m.step();
+        let mark = m.snapshot();
+        let at_mark = (m.pc, m.steps, output(&m));
+        m.run(100);
+        assert!(output(&m).len() > at_mark.2.len());
+
+        m.restore(&mark);
+        assert_eq!((m.pc, m.steps, output(&m)), at_mark);
     }
 }

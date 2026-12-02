@@ -1,5 +1,5 @@
 use crate::editor::{Completion, SmoothCaret};
-use crate::interp::{Machine, Status};
+use crate::interp::{Machine, Snapshot, Status};
 use crate::prog::{self, Problem, Program};
 use crate::theme::{self, Accent, Mode, Theme};
 use eframe::egui;
@@ -9,7 +9,7 @@ use egui::{
 };
 use std::time::{Duration, Instant};
 
-use printpdf::{BuiltinFont, Mm, PdfDocument};
+use printpdf::{Color, Mm, PdfDocument, Rgb};
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
@@ -153,6 +153,9 @@ pub struct App {
     pub force_completion: bool,
     pub console_open: bool,
     pub console_height: f32,
+    /// Every state the run has passed through, so the progress bar can scrub it.
+    pub trace: Vec<Snapshot>,
+    pub trace_at: usize,
     pub caret: Option<SmoothCaret>,
     pub custom_font_name: Option<String>,
     compiled: Option<Program>,
@@ -188,6 +191,8 @@ impl App {
             force_completion: false,
             console_open: true,
             console_height: 168.0,
+            trace: Vec::new(),
+            trace_at: 0,
             caret: None,
             custom_font_name: None,
             compiled,
@@ -262,6 +267,37 @@ impl App {
         self.machine = None;
         self.continuous = false;
         self.resume_after_input = false;
+        self.trace.clear();
+        self.trace_at = 0;
+    }
+
+    /// Records the current state so the scrubber can return to it later.
+    fn record_step(&mut self) {
+        // shortcut: the trail stops at 4000 steps to bound memory, raise it if long runs need scrubbing
+        if self.trace.len() >= 4000 {
+            return;
+        }
+        // Stepping on from a rewound point replaces the rest of the old trail.
+        self.trace.truncate(self.trace_at + 1);
+        if let Some(m) = &self.machine {
+            self.trace.push(m.snapshot());
+            self.trace_at = self.trace.len() - 1;
+        }
+    }
+
+    /// Jumps the run to a recorded step, leaving it paused there.
+    pub fn scrub_to(&mut self, at: usize) {
+        if self.trace.is_empty() {
+            return;
+        }
+        let at = at.min(self.trace.len() - 1);
+        let snapshot = self.trace[at].clone();
+        let Some(m) = &mut self.machine else { return };
+        m.restore(&snapshot);
+        self.trace_at = at;
+        self.continuous = false;
+        self.resume_after_input = m.status == Status::WaitingInput;
+        self.focus_input = m.status == Status::WaitingInput;
     }
 
     fn ensure_machine(&mut self) -> bool {
@@ -283,6 +319,9 @@ impl App {
             self.input_text.clear();
             self.input_focus_reset();
             self.resume_after_input = false;
+            self.trace.clear();
+            self.trace_at = 0;
+            self.record_step();
         }
         true
     }
@@ -310,6 +349,7 @@ impl App {
                 self.focus_input = true;
             }
         }
+        self.record_step();
     }
 
     pub fn run_continuous(&mut self) {
@@ -332,8 +372,15 @@ impl App {
             return;
         }
         let mut stop = false;
+        let mut snapshots = Vec::new();
         if let Some(m) = &mut self.machine {
-            m.run(500);
+            for _ in 0..500 {
+                if m.status != Status::Running {
+                    break;
+                }
+                m.step();
+                snapshots.push(m.snapshot());
+            }
             match m.status {
                 Status::Running => {}
                 Status::WaitingInput => {
@@ -346,6 +393,12 @@ impl App {
         } else {
             stop = true;
         }
+        if !snapshots.is_empty() {
+            self.trace.truncate(self.trace_at + 1);
+            let room = 4000usize.saturating_sub(self.trace.len());
+            self.trace.extend(snapshots.into_iter().take(room));
+            self.trace_at = self.trace.len().saturating_sub(1);
+        }
         if stop {
             self.continuous = false;
         }
@@ -357,7 +410,7 @@ impl App {
             self.save(false);
         }
         if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::CTRL, Key::P))) {
-            self.export_pdf();
+            self.export();
         }
         if ctx.input_mut(|i| {
             i.consume_shortcut(&KeyboardShortcut::new(
@@ -492,29 +545,109 @@ impl App {
         }
     }
 
-    fn export_pdf(&mut self) {
-        let suggested = self
+    /// Save dialog offering both the source and a PDF of it.
+    fn export(&mut self) {
+        let stem = self
             .path
             .as_ref()
             .and_then(|p| p.file_stem())
-            .map(|s| format!("{}.pdf", s.to_string_lossy()))
-            .unwrap_or_else(|| "program.pdf".to_string());
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "program".to_string());
 
         let Some(mut chosen) = rfd::FileDialog::new()
-            .add_filter("PDF", &["pdf"])
-            .set_file_name(suggested)
+            .add_filter("PDF document", &["pdf"])
+            .add_filter("Pseudocode", &["pseudo", "txt"])
+            .set_file_name(format!("{stem}.pdf"))
             .save_file()
         else {
             return;
         };
-        if chosen.extension().is_none() {
-            chosen.set_extension("pdf");
-        }
 
-        match write_pdf(&chosen, &self.document_name(), &self.source) {
-            Ok(()) => self.toast("Exported PDF.", false),
-            Err(e) => self.toast(format!("Could not export PDF: {e}"), true),
+        let pdf = chosen
+            .extension()
+            .map(|e| e.eq_ignore_ascii_case("pdf"))
+            .unwrap_or(true);
+        if pdf {
+            if chosen.extension().is_none() {
+                chosen.set_extension("pdf");
+            }
+            let theme = Theme::new(self.settings.mode, self.settings.accent);
+            match write_pdf(&chosen, &self.document_name(), &self.source, &theme) {
+                Ok(()) => self.toast("Exported PDF.", false),
+                Err(e) => self.toast(format!("Could not export PDF: {e}"), true),
+            }
+        } else {
+            match std::fs::write(&chosen, &self.source) {
+                Ok(()) => self.toast("Saved.", false),
+                Err(e) => self.toast(format!("Could not save: {e}"), true),
+            }
         }
+    }
+
+    /// The run trail as a draggable bar: drag it to review any earlier step.
+    fn scrubber_ui(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        let rect = ui.max_rect();
+        ui.painter().hline(
+            rect.x_range(),
+            rect.top() + 0.5,
+            Stroke::new(1.0_f32, theme.hairline),
+        );
+        let total = self.trace.len().saturating_sub(1).max(1);
+        let at = self.trace_at.min(total);
+        let line = match self.machine.as_ref() {
+            Some(m) if m.status == Status::Finished => "done".to_string(),
+            Some(m) => m
+                .active_line
+                .map(|l| format!("line {l}"))
+                .unwrap_or_else(|| "start".to_string()),
+            None => "start".to_string(),
+        };
+
+        ui.horizontal_centered(|ui| {
+            ui.add_space(16.0);
+            ui.label(
+                RichText::new(format!("Step {at} of {total}"))
+                    .font(theme::mono(11.5))
+                    .color(theme.text),
+            );
+            ui.label(
+                RichText::new(line)
+                    .font(theme::mono(11.0))
+                    .color(theme.faint),
+            );
+            ui.add_space(4.0);
+
+            let width = (ui.available_width() - 18.0).max(80.0);
+            let (area, response) =
+                ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::click_and_drag());
+            let track = Rect::from_center_size(area.center(), Vec2::new(area.width(), 6.0));
+            let target = at as f32 / total as f32;
+            let shown = ui
+                .ctx()
+                .animate_value_with_time(Id::new("scrub_fill"), target, 0.12)
+                .clamp(0.0_f32, 1.0_f32);
+
+            let painter = ui.painter();
+            painter.rect_filled(track, Rounding::same(3.0), theme.raised);
+            let filled =
+                Rect::from_min_size(track.min, Vec2::new(track.width() * shown, track.height()));
+            painter.rect_filled(filled, Rounding::same(3.0), theme.accent);
+            let knob = Pos2::new(track.left() + track.width() * shown, track.center().y);
+            painter.circle_filled(knob, 5.0, theme.accent);
+            painter.circle_filled(knob, 2.2, theme.accent_text);
+
+            if (response.dragged() || response.clicked() || response.is_pointer_button_down_on())
+                && let Some(pos) = response
+                    .interact_pointer_pos()
+                    .or_else(|| response.hover_pos())
+            {
+                let t = ((pos.x - track.left()) / track.width()).clamp(0.0, 1.0);
+                self.scrub_to((t * total as f32).round() as usize);
+            }
+            if response.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+        });
     }
 
     fn topbar_ui(&mut self, ui: &mut egui::Ui, theme: &Theme) {
@@ -587,11 +720,11 @@ impl App {
                 }
 
                 if ui
-                    .add(soft_button("PDF", theme))
-                    .on_hover_text("Export as PDF (Ctrl+P)")
+                    .add(soft_button("Export", theme))
+                    .on_hover_text("Export as PDF or pseudocode (Ctrl+P)")
                     .clicked()
                 {
-                    self.export_pdf();
+                    self.export();
                 }
 
                 if ui
@@ -722,6 +855,14 @@ impl eframe::App for App {
                 );
             });
 
+        if self.trace.len() > 1 {
+            egui::TopBottomPanel::bottom("scrubber")
+                .exact_height(44.0)
+                .resizable(false)
+                .frame(Frame::none().fill(theme.panel))
+                .show(ctx, |ui| self.scrubber_ui(ui, &theme));
+        }
+
         let central = Frame::none().fill(theme.bg);
         egui::CentralPanel::default()
             .frame(central)
@@ -772,50 +913,112 @@ fn logo(ui: &mut egui::Ui, theme: &Theme) {
     );
 }
 
-fn write_pdf(path: &Path, title: &str, source: &str) -> Result<(), String> {
+fn pdf_color(color: egui::Color32) -> Color {
+    Color::Rgb(Rgb::new(
+        color.r() as f32 / 255.0,
+        color.g() as f32 / 255.0,
+        color.b() as f32 / 255.0,
+        None,
+    ))
+}
+
+/// A4 PDF in the app's own typeface and palette, with line numbers like the editor.
+fn write_pdf(path: &Path, title: &str, source: &str, theme: &Theme) -> Result<(), String> {
     const PAGE_W: f32 = 210.0; // A4
     const PAGE_H: f32 = 297.0;
-    const MARGIN: f32 = 20.0;
-    const FONT_PT: f32 = 10.0;
-    const LINE_MM: f32 = 5.0;
-    const COLS: usize = 80; // Courier 10pt is ~2.12mm per char, so 80 columns fit in 170mm
+    const MARGIN_L: f32 = 26.0;
+    const MARGIN_R: f32 = 16.0;
+    const TOP: f32 = 24.0;
+    const BOTTOM: f32 = 20.0;
+    const FONT_PT: f32 = 9.0;
+    const LINE_MM: f32 = 4.7;
+    const CHAR_MM: f32 = 1.9; // IBM Plex Mono advance at 9pt
+    const NUM_PT: f32 = 7.5;
+    const NUM_MM: f32 = 1.58;
+    let cols = (((PAGE_W - MARGIN_L - MARGIN_R) / CHAR_MM) as usize).max(20);
 
     let (doc, page, layer) = PdfDocument::new(title, Mm(PAGE_W), Mm(PAGE_H), "Layer 1");
     let font = doc
-        .add_builtin_font(BuiltinFont::Courier)
+        .add_external_font(&include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf")[..])
         .map_err(|e| e.to_string())?;
 
     let mut current = doc.get_page(page).get_layer(layer);
-    let mut y = PAGE_H - MARGIN;
+    let mut y = PAGE_H - TOP;
 
-    for line in source.lines() {
-        // Tabs become spaces, and anything outside Latin-1 becomes '?'
-        // because the built-in PDF font can't draw it.
-        let chars: Vec<char> = line
-            .replace('\t', "    ")
-            .chars()
-            .map(|c| if (c as u32) < 256 { c } else { '?' })
-            .collect();
+    current.set_fill_color(pdf_color(theme.text));
+    current.use_text(title, 12.0, Mm(MARGIN_L), Mm(y), &font);
+    y -= 10.0;
 
-        let rows: Vec<String> = if chars.is_empty() {
-            vec![String::new()]
+    for (index, line) in source.lines().enumerate() {
+        // Each character keeps its syntax colour, then wraps into page-wide rows.
+        let expanded = line.replace('\t', "    ");
+        let mut cells: Vec<(char, egui::Color32)> = Vec::new();
+        for (run, color) in crate::editor::line_colors(&expanded, theme) {
+            cells.extend(run.chars().map(|c| (c, color)));
+        }
+
+        let rows: Vec<&[(char, egui::Color32)]> = if cells.is_empty() {
+            vec![&[]]
         } else {
-            chars.chunks(COLS).map(|c| c.iter().collect()).collect()
+            cells.chunks(cols).collect()
         };
 
-        for row in rows {
-            if y < MARGIN {
+        for (row_index, row) in rows.iter().enumerate() {
+            if y < BOTTOM {
                 let (p, l) = doc.add_page(Mm(PAGE_W), Mm(PAGE_H), "Layer 1");
                 current = doc.get_page(p).get_layer(l);
-                y = PAGE_H - MARGIN;
+                y = PAGE_H - TOP;
             }
-            if !row.is_empty() {
-                current.use_text(row, FONT_PT, Mm(MARGIN), Mm(y), &font);
+            if row_index == 0 {
+                let number = (index + 1).to_string();
+                let x = MARGIN_L - 3.0 - number.chars().count() as f32 * NUM_MM;
+                current.set_fill_color(pdf_color(theme.faint));
+                current.use_text(number, NUM_PT, Mm(x), Mm(y), &font);
+            }
+
+            let mut x = MARGIN_L;
+            let mut i = 0usize;
+            while i < row.len() {
+                let color = row[i].1;
+                let start = i;
+                while i < row.len() && row[i].1 == color {
+                    i += 1;
+                }
+                let text: String = row[start..i].iter().map(|c| c.0).collect();
+                if !text.trim().is_empty() {
+                    current.set_fill_color(pdf_color(color));
+                    current.use_text(text, FONT_PT, Mm(x), Mm(y), &font);
+                }
+                x += (i - start) as f32 * CHAR_MM;
             }
             y -= LINE_MM;
         }
     }
 
     let file = File::create(path).map_err(|e| e.to_string())?;
-    doc.save(&mut BufWriter::new(file)).map_err(|e| e.to_string())
+    doc.save(&mut BufWriter::new(file))
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pdf_export_embeds_the_editor_font() {
+        let path = std::env::temp_dir().join("pseudorun_export_test.pdf");
+        let theme = Theme::new(Mode::Paper, Accent::Vermilion);
+        write_pdf(
+            &path,
+            "untitled.pseudo",
+            "Start\n\tOutput \"hi\"\nEnd\n",
+            &theme,
+        )
+        .unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert!(bytes.starts_with(b"%PDF"));
+        // The old built-in Courier file was a couple of KB; an embedded Plex Mono is far larger.
+        assert!(bytes.len() > 10_000, "pdf too small: {}", bytes.len());
+    }
 }
