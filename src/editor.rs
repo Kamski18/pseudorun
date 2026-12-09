@@ -1,10 +1,10 @@
-use crate::app::{App, EXAMPLES};
+use crate::app::App;
 use crate::expr::DeclTy;
 use crate::prog;
 use crate::theme::{self, Theme};
 use egui::{
-    Align, Align2, Color32, FontId, Frame, Galley, Id, Key, Margin, Modifiers, Order, Pos2, Rect,
-    RichText, Rounding, ScrollArea, Sense, Shape, Stroke, TextEdit, TextFormat, Ui, Vec2,
+    Align2, Color32, FontId, Galley, Id, Key, Margin, Modifiers, Order, Pos2, Rect, Rounding,
+    ScrollArea, Sense, Shape, Stroke, TextEdit, TextFormat, Ui, Vec2,
     text::{CCursor, CCursorRange, LayoutJob},
     text_edit::TextEditState,
 };
@@ -135,10 +135,6 @@ impl App {
     pub fn editor_ui(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         self.main_rect = ui.max_rect();
         let types = source_types(&self.source);
-        let hint = self.type_hint(&types);
-        self.editor_header(ui, theme, hint);
-        ui.add_space(8.0);
-
         let card = ui.available_rect_before_wrap();
         if card.height() < 80.0 {
             return;
@@ -146,22 +142,16 @@ impl App {
         let numbers = self.settings.show_line_numbers;
         let gutter_width = 52.0;
         let painter = ui.painter();
-        painter.rect(card, Rounding::same(8.0), theme.panel, Stroke::NONE);
+        painter.rect(card, Rounding::ZERO, theme.panel, Stroke::NONE);
         if numbers {
+            // The gutter is a tint of the page, not a second surface.
             let strip = Rect::from_min_max(
                 card.min,
                 Pos2::new(card.left() + gutter_width, card.bottom()),
             );
-            painter.rect_filled(
-                strip,
-                Rounding {
-                    nw: 8.0,
-                    sw: 8.0,
-                    ne: 0.0,
-                    se: 0.0,
-                },
-                theme.raised,
-            );
+            // A tint of the page, not of the ink: tinting with text flips the
+            // gutter brighter than the paper in Graphite.
+            painter.rect_filled(strip, Rounding::ZERO, theme::mix(theme.panel, theme.bg, 0.55));
         }
 
         let font = if self.custom_font_name.is_some() {
@@ -201,7 +191,11 @@ impl App {
         };
 
         let editor_id = Id::new("source_editor");
-        let left_margin = if numbers { gutter_width } else { 16.0 };
+        let left_margin = if numbers {
+            gutter_width + 14.0
+        } else {
+            20.0
+        };
         let rows = self.line_count() + 2;
         let request_focus = std::mem::take(&mut self.focus_editor);
         let focused = ui.memory(|m| m.has_focus(editor_id));
@@ -269,9 +263,9 @@ impl App {
                             .font(font.clone())
                             .margin(Margin {
                                 left: left_margin,
-                                right: 18.0,
-                                top: 12.0,
-                                bottom: 16.0,
+                                right: 20.0,
+                                top: 14.0,
+                                bottom: 20.0,
                             })
                             .desired_width(f32::INFINITY)
                             .desired_rows(rows)
@@ -314,7 +308,8 @@ impl App {
                 let caret = caret_rect
                     .map(|r| r.min + out.galley_pos.to_vec2())
                     .unwrap_or(out.galley_pos);
-                let caret_height = caret_rect.map(|r| r.height()).unwrap_or(0.0);
+                // An empty document has a zero-height row, so take the line height from the font.
+                let caret_height = ui.fonts(|f| f.row_height(&font));
                 let has_selection = out
                     .cursor_range
                     .map(|r| r.primary.ccursor.index != r.secondary.ccursor.index)
@@ -337,12 +332,6 @@ impl App {
                 Stroke::new(1.0_f32, theme.hairline),
             );
         }
-        painter.rect_stroke(
-            card,
-            Rounding::same(8.0),
-            Stroke::new(1.0_f32, theme.hairline),
-        );
-
         let Some(raw) = output else { return };
         let mut cursor = raw.cursor;
         let mut suppress = false;
@@ -417,10 +406,8 @@ impl App {
             .fixed_pos(pos)
             .constrain(true)
             .show(ui.ctx(), |ui| {
-                Frame::none()
-                    .fill(theme.panel)
-                    .stroke(Stroke::new(1.0_f32, theme.hairline))
-                    .rounding(Rounding::same(8.0))
+                theme
+                    .card()
                     .inner_margin(Margin {
                         left: 4.0,
                         right: 4.0,
@@ -572,7 +559,10 @@ impl App {
         Some(next)
     }
 
-    fn type_hint(&self, types: &[(String, &'static str)]) -> Option<(String, &'static str)> {
+    pub(crate) fn type_hint(
+        &self,
+        types: &[(String, &'static str)],
+    ) -> Option<(String, &'static str)> {
         let word = word_at(&self.source, self.cursor.0, self.cursor.1)?;
         let ty = self
             .machine
@@ -593,86 +583,6 @@ impl App {
         Some((word, ty))
     }
 
-    fn editor_header(
-        &mut self,
-        ui: &mut egui::Ui,
-        theme: &Theme,
-        hint: Option<(String, &'static str)>,
-    ) {
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("PSEUDOCODE")
-                    .font(theme::semibold(9.5))
-                    .color(theme.faint),
-            );
-            if let Some(problem) = &self.problem {
-                let (dot, _) = ui.allocate_exact_size(Vec2::splat(7.0), Sense::hover());
-                ui.painter().circle_filled(dot.center(), 3.0, theme.error);
-                ui.label(
-                    RichText::new(format!("PROBLEM · LINE {}", problem.line))
-                        .font(theme::semibold(9.5))
-                        .color(theme.error),
-                );
-            } else if let Some(machine) = &self.machine {
-                if machine.status == crate::interp::Status::Error {
-                    let line = machine.error_line.unwrap_or(0);
-                    let (dot, _) = ui.allocate_exact_size(Vec2::splat(7.0), Sense::hover());
-                    ui.painter().circle_filled(dot.center(), 3.0, theme.error);
-                    ui.label(
-                        RichText::new(format!("STOPPED · LINE {line}"))
-                            .font(theme::semibold(9.5))
-                            .color(theme.error),
-                    );
-                }
-            }
-
-            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                ui.menu_button(
-                    RichText::new("Examples")
-                        .font(theme::sans(11.5))
-                        .color(theme.text),
-                    |ui| {
-                        ui.label(
-                            RichText::new("START FROM AN EXAMPLE")
-                                .font(theme::semibold(9.0))
-                                .color(theme.faint),
-                        );
-                        ui.add_space(4.0);
-                        for (name, code) in EXAMPLES {
-                            if ui
-                                .button(RichText::new(*name).font(theme::sans(12.0)))
-                                .clicked()
-                            {
-                                self.load_example(code, name);
-                                ui.close_menu();
-                            }
-                        }
-                    },
-                );
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(format!("Ln {}, Col {}", self.cursor.0, self.cursor.1))
-                        .font(theme::mono(10.0))
-                        .color(theme.faint),
-                );
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(format!("{} lines", self.line_count()))
-                        .font(theme::mono(10.0))
-                        .color(theme.faint),
-                );
-                if let Some((name, ty)) = hint {
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new(format!("{name} : {ty}"))
-                            .font(theme::mono(10.0))
-                            .color(theme.muted),
-                    )
-                    .on_hover_text("Inferred type at the cursor");
-                }
-            });
-        });
-    }
 }
 
 fn draw_gutter(
@@ -693,7 +603,7 @@ fn draw_gutter(
     let clip = ui.clip_rect();
     let rows = &out.galley.rows;
     let number_font = FontId::new((font.size * 0.78).clamp(9.0, 14.0), font.family.clone());
-    let x = out.galley_pos.x - 13.0;
+    let x = out.galley_pos.x - 27.0;
     // Anchor the line marker in the gutter, never over the first character.
     let bar_x = gutter_left + 8.0;
     let mut line_no = 1usize;
@@ -1344,7 +1254,7 @@ fn record_assignment(text: &str, map: &mut Vec<(String, &'static str)>) {
 }
 
 /// A light symbol table for hints and completion, inferred from the source text.
-fn source_types(source: &str) -> Vec<(String, &'static str)> {
+pub(crate) fn source_types(source: &str) -> Vec<(String, &'static str)> {
     let mut map = Vec::new();
     for raw in source.lines() {
         let text = prog::strip_comment(raw).trim();

@@ -88,6 +88,7 @@ The result is `dist\PseudoRun-Setup.exe`. The script uses IExpress, which is par
 src/
   main.rs      window setup
   app.rs       state, layout, run controls, examples
+  chrome.rs    toolbar icons and the shared controls
   editor.rs    editor, syntax colours, autocomplete, diagnostics, caret
   prog.rs      parser and error messages
   expr.rs      expressions and evaluation
@@ -96,5 +97,6 @@ src/
   panel.rs     inspector
   theme.rs     colours and fonts
 installer/     installer and build script
+assets/icon-32.rgba  title bar and taskbar icon, rendered from dist/icon.ico
 assets/fonts/  IBM Plex (SIL Open Font License, see assets/fonts/OFL-Plex.txt)
 ```

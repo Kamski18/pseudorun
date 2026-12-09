@@ -1,3 +1,4 @@
+use crate::chrome::{self, Icon};
 use crate::editor::{Completion, SmoothCaret};
 use crate::interp::{Machine, Snapshot, Status};
 use crate::prog::{self, Problem, Program};
@@ -110,6 +111,26 @@ pub const EXAMPLES: &[(&str, &str)] = &[
     ("Online clothing store", CLOTHING_STORE),
 ];
 
+/// Which inspector page is open. State, reference and settings never share a column.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PanelTab {
+    Variables,
+    Reference,
+    Settings,
+}
+
+impl PanelTab {
+    pub const ALL: [PanelTab; 3] = [PanelTab::Variables, PanelTab::Reference, PanelTab::Settings];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PanelTab::Variables => "Variables",
+            PanelTab::Reference => "Reference",
+            PanelTab::Settings => "Settings",
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Settings {
     pub mode: Mode,
@@ -153,14 +174,18 @@ pub struct App {
     pub force_completion: bool,
     pub console_open: bool,
     pub console_height: f32,
+    /// The height actually shown this frame, eased towards `console_height`.
+    pub console_shown: f32,
     /// Every state the run has passed through, so the progress bar can scrub it.
     pub trace: Vec<Snapshot>,
     pub trace_at: usize,
     pub caret: Option<SmoothCaret>,
     pub custom_font_name: Option<String>,
+    pub panel_tab: PanelTab,
     compiled: Option<Program>,
     toast: Option<Toast>,
     applied_theme: Option<(Mode, Accent)>,
+    titlebar_dark: Option<bool>,
     last_title: String,
     pub main_rect: Rect,
 }
@@ -191,13 +216,16 @@ impl App {
             force_completion: false,
             console_open: true,
             console_height: 168.0,
+            console_shown: 168.0,
             trace: Vec::new(),
             trace_at: 0,
             caret: None,
             custom_font_name: None,
+            panel_tab: PanelTab::Variables,
             compiled,
             toast: None,
             applied_theme: Some((settings.mode, settings.accent)),
+            titlebar_dark: None,
             last_title: String::new(),
             main_rect: Rect::NOTHING,
         }
@@ -604,20 +632,16 @@ impl App {
         };
 
         ui.horizontal_centered(|ui| {
-            ui.add_space(16.0);
+            ui.add_space(theme::EDGE);
+            ui.spacing_mut().item_spacing.x = 0.0;
             ui.label(
                 RichText::new(format!("Step {at} of {total}"))
                     .font(theme::mono(11.5))
                     .color(theme.text),
             );
-            ui.label(
-                RichText::new(line)
-                    .font(theme::mono(11.0))
-                    .color(theme.faint),
-            );
-            ui.add_space(4.0);
+            ui.add_space(16.0);
 
-            let width = (ui.available_width() - 18.0).max(80.0);
+            let width = (ui.available_width() - 96.0).max(80.0);
             let (area, response) =
                 ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::click_and_drag());
             let track = Rect::from_center_size(area.center(), Vec2::new(area.width(), 6.0));
@@ -647,115 +671,256 @@ impl App {
             if response.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(theme::EDGE);
+                ui.label(
+                    RichText::new(line)
+                        .font(theme::mono(10.5))
+                        .color(theme.muted),
+                );
+            });
         });
     }
 
-    fn topbar_ui(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+    /// The window's one control strip: identity on the left, actions on the right.
+    fn toolbar_ui(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         let rect = ui.max_rect();
         ui.painter().hline(
             rect.x_range(),
             rect.bottom() - 0.5,
             Stroke::new(1.0_f32, theme.hairline),
         );
+        ui.spacing_mut().item_spacing.x = 0.0;
         ui.horizontal_centered(|ui| {
+            ui.add_space(theme::EDGE);
             logo(ui, theme);
-            ui.add_space(2.0);
-            ui.label(RichText::new("PseudoRun").font(theme::semibold(15.0)));
-            ui.add_space(2.0);
+            ui.add_space(10.0);
             ui.label(
-                RichText::new("·")
-                    .font(theme::sans(12.0))
-                    .color(theme.faint),
+                RichText::new("PseudoRun")
+                    .font(theme::semibold(13.5))
+                    .color(theme.text),
             );
-            ui.label(
+            ui.add_space(15.0);
+            chrome::vrule(ui, theme, 18.0);
+            ui.add_space(15.0);
+            if self.dirty {
+                chrome::status_dot(ui, theme.accent);
+                ui.add_space(7.0);
+            }
+            let document = ui.label(
                 RichText::new(self.document_name())
                     .font(theme::mono(11.5))
                     .color(theme.muted),
             );
             if self.dirty {
-                ui.label(
-                    RichText::new("•")
-                        .font(theme::sans(14.0))
-                        .color(theme.accent),
-                )
-                .on_hover_text("Unsaved changes");
+                document.on_hover_text("Unsaved changes");
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let waiting = self
-                    .machine
-                    .as_ref()
-                    .map(|m| m.status == Status::WaitingInput)
-                    .unwrap_or(false);
-
-                let run_label = if self.continuous { "Pause" } else { "Run" };
-                let run = ui.add_enabled(!waiting, primary_button(run_label, theme));
-                if run.on_hover_text("Run (F5 or Ctrl+Enter)").clicked() {
-                    if self.continuous {
-                        self.continuous = false;
-                    } else {
-                        self.run_continuous();
-                    }
-                }
-                let step = ui.add_enabled(!waiting && !self.continuous, soft_button("Step", theme));
-                if step.on_hover_text("Run one line (F10)").clicked() {
-                    self.do_step();
-                }
-                let has_run = self.machine.is_some();
-                let stop = ui.add_enabled(has_run, soft_button("Stop", theme));
-                if stop.on_hover_text("Stop and clear the run").clicked() {
-                    self.stop_run();
-                }
-
-                ui.add_space(4.0);
-                ui.separator();
-                ui.add_space(4.0);
-
-                if ui
-                    .add(soft_button("Save", theme))
-                    .on_hover_text("Save (Ctrl+S)")
-                    .clicked()
-                {
+                ui.add_space(theme::EDGE - 2.0);
+                self.run_controls(ui, theme);
+                ui.add_space(13.0);
+                chrome::vrule(ui, theme, 20.0);
+                ui.add_space(7.0);
+                if chrome::icon_button(ui, theme, Icon::Save, "Save (Ctrl+S)", true).clicked() {
                     self.save(false);
                 }
-
-                if ui
-                    .add(soft_button("Export", theme))
-                    .on_hover_text("Export as PDF or pseudocode (Ctrl+P)")
-                    .clicked()
+                if chrome::icon_button(
+                    ui,
+                    theme,
+                    Icon::Export,
+                    "Export as PDF or pseudocode (Ctrl+P)",
+                    true,
+                )
+                .clicked()
                 {
                     self.export();
                 }
-
-                if ui
-                    .add(soft_button("Open", theme))
-                    .on_hover_text("Open (Ctrl+O)")
+                if chrome::icon_button(ui, theme, Icon::Open, "Open a program (Ctrl+O)", true)
                     .clicked()
                 {
                     self.open();
                 }
-                if ui
-                    .add(soft_button("New", theme))
-                    .on_hover_text("New program (Ctrl+N)")
-                    .clicked()
-                {
+                if chrome::icon_button(ui, theme, Icon::New, "New program (Ctrl+N)", true).clicked() {
                     self.new_document();
+                }
+                ui.add_space(6.0);
+                chrome::vrule(ui, theme, 20.0);
+                ui.add_space(4.0);
+                self.examples_menu(ui, theme);
+            });
+        });
+    }
+
+    /// Transport for a run: stop, one line, then the one accented action.
+    fn run_controls(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        let waiting = self
+            .machine
+            .as_ref()
+            .map(|m| m.status == Status::WaitingInput)
+            .unwrap_or(false);
+        let has_run = self.machine.is_some();
+        // The toolbar lays out right to left, so the group gets an explicit
+        // left-to-right child instead of inheriting the mirrored direction.
+        let width = if has_run { 170.0 } else { 139.0 };
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 34.0), Sense::hover());
+        ui.painter().rect(
+            rect,
+            Rounding::same(theme::RADIUS_CONTROL + 2.0),
+            theme.raised,
+            Stroke::new(1.0_f32, theme.hairline),
+        );
+        let mut inner = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect.shrink(3.0))
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        inner.spacing_mut().item_spacing.x = 3.0;
+        let ui = &mut inner;
+        if has_run
+            && chrome::icon_button(ui, theme, Icon::Stop, "Stop and clear the run", true).clicked()
+        {
+            self.stop_run();
+        }
+        if chrome::ghost_button(ui, theme, "Step", Vec2::new(54.0, 28.0), !waiting)
+            .on_hover_text("Run one line (F10)")
+            .clicked()
+        {
+            self.do_step();
+        }
+        let (icon, label, tip) = if self.continuous {
+            (Icon::Pause, "Pause", "Pause the run")
+        } else {
+            (Icon::Play, "Run", "Run the program (F5 or Ctrl+Enter)")
+        };
+        if chrome::accent_action(ui, theme, icon, label, Vec2::new(76.0, 28.0), !waiting)
+            .on_hover_text(tip)
+            .clicked()
+        {
+            if self.continuous {
+                self.continuous = false;
+            } else {
+                self.run_continuous();
+            }
+        }
+    }
+
+    /// A flat menu trigger: starting from an example is a secondary action here.
+    fn examples_menu(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        ui.scope(|ui| {
+            let widgets = &mut ui.visuals_mut().widgets;
+            widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
+            widgets.inactive.bg_stroke = Stroke::NONE;
+            widgets.hovered.weak_bg_fill = theme.hover;
+            widgets.hovered.bg_stroke = Stroke::NONE;
+            widgets.active.weak_bg_fill = theme.hover;
+            widgets.active.bg_stroke = Stroke::NONE;
+            ui.menu_button(
+                RichText::new("Examples")
+                    .font(theme::sans(12.0))
+                    .color(theme.muted),
+                |ui| {
+                    ui.set_min_width(210.0);
+                    chrome::overline(ui, theme, "Start from an example");
+                    ui.add_space(5.0);
+                    for (name, code) in EXAMPLES {
+                        let row = Button::new(RichText::new(*name).font(theme::sans(12.0)))
+                            .frame(false)
+                            .min_size(Vec2::new(210.0, 26.0));
+                        if ui.add(row).clicked() {
+                            self.load_example(code, name);
+                            ui.close_menu();
+                        }
+                    }
+                },
+            );
+        });
+    }
+
+    /// Bottom edge: where the caret is, what the run is doing, what this file is.
+    fn statusbar_ui(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        let rect = ui.max_rect();
+        ui.painter().hline(
+            rect.x_range(),
+            rect.top() + 0.5,
+            Stroke::new(1.0_f32, theme.hairline),
+        );
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.horizontal_centered(|ui| {
+            ui.add_space(theme::EDGE);
+            status_text(
+                ui,
+                theme,
+                format!("Ln {}, Col {}", self.cursor.0, self.cursor.1),
+            );
+            ui.add_space(9.0);
+            status_sep(ui, theme);
+            ui.add_space(9.0);
+            let lines = self.line_count();
+            status_text(
+                ui,
+                theme,
+                format!("{lines} {}", if lines == 1 { "line" } else { "lines" }),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(theme::EDGE);
+                status_text(ui, theme, self.settings.mode.label().to_string());
+                ui.add_space(9.0);
+                status_sep(ui, theme);
+                ui.add_space(9.0);
+                status_text(ui, theme, "Pseudocode".to_string());
+                if let Some((name, ty)) = self.type_hint(&crate::editor::source_types(&self.source)) {
+                    ui.add_space(9.0);
+                    status_sep(ui, theme);
+                    ui.add_space(9.0);
+                    ui.label(
+                        RichText::new(format!("{name} : {ty}"))
+                            .font(theme::mono(10.5))
+                            .color(theme.muted),
+                    )
+                    .on_hover_text("Inferred type at the cursor");
                 }
             });
         });
     }
 
+    pub(crate) fn status_label(&self, theme: &Theme) -> (&'static str, egui::Color32) {
+        if self.problem.is_some() {
+            return ("Problem", theme.error);
+        }
+        match &self.machine {
+            None => ("Idle", theme.muted),
+            Some(m) => match m.status {
+                Status::Running if self.continuous => ("Running", theme.ok),
+                Status::Running if m.steps == 0 => ("Ready", theme.warn),
+                Status::Running => ("Paused", theme.warn),
+                Status::WaitingInput => ("Input needed", theme.warn),
+                Status::Finished => ("Finished", theme.ok),
+                Status::Error => ("Error", theme.error),
+            },
+        }
+    }
+
     fn show_toast(&mut self, ctx: &Context, theme: &Theme) {
+        // One of the few places motion is earned: a message that would otherwise pop.
+        const IN: f32 = 0.18;
+        const LIFE: f32 = 4.0;
+        const OUT: f32 = 0.14;
         let Some(toast) = &self.toast else { return };
-        if toast.born.elapsed() > Duration::from_secs(4) {
+        let age = toast.born.elapsed().as_secs_f32();
+        if age > LIFE + OUT {
             self.toast = None;
             return;
         }
+        let enter = egui::emath::easing::quadratic_out((age / IN).min(1.0));
+        let exit = ((age - LIFE) / OUT).clamp(0.0, 1.0);
+        // It rises into place and leaves back down the edge it came from.
+        let lift = 8.0 * ((1.0 - enter) + exit);
         let pos = if self.main_rect.is_positive() {
-            self.main_rect.center_bottom() - Vec2::new(0.0, 18.0)
+            self.main_rect.center_bottom() - Vec2::new(0.0, 18.0 - lift)
         } else {
             let screen = ctx.screen_rect();
-            Pos2::new(screen.center().x, screen.bottom() - 230.0)
+            Pos2::new(screen.center().x, screen.bottom() - 230.0 + lift)
         };
         egui::Area::new(Id::new("toast"))
             .order(Order::Foreground)
@@ -763,37 +928,43 @@ impl App {
             .pivot(Align2::CENTER_BOTTOM)
             .interactable(false)
             .show(ctx, |ui| {
-                Frame::none()
-                    .fill(theme.panel)
-                    .stroke(Stroke::new(
-                        1.0_f32,
-                        if toast.error {
-                            theme.error
-                        } else {
-                            theme.hairline
-                        },
-                    ))
-                    .rounding(Rounding::same(8.0))
-                    .inner_margin(Margin::symmetric(14.0, 8.0))
+                ui.set_opacity(enter * (1.0 - exit));
+                theme
+                    .card()
+                    .inner_margin(Margin::symmetric(14.0, 9.0))
                     .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(&toast.text)
-                                .font(theme::sans(12.5))
-                                .color(if toast.error { theme.error } else { theme.text }),
-                        );
+                        ui.horizontal(|ui| {
+                            let (mark, color) = if toast.error {
+                                (Icon::Problem, theme.error)
+                            } else {
+                                (Icon::Check, theme.ok)
+                            };
+                            let (rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                            chrome::paint(ui.painter(), rect, mark, color);
+                            ui.add_space(2.0);
+                            ui.label(
+                                RichText::new(&toast.text)
+                                    .font(theme::sans(12.5))
+                                    .color(if toast.error { theme.error } else { theme.text }),
+                            );
+                        });
                     });
             });
-        ctx.request_repaint_after(Duration::from_millis(120));
+        let settling = age < IN || age >= LIFE;
+        ctx.request_repaint_after(Duration::from_millis(if settling { 16 } else { 120 }));
     }
 }
 
 impl eframe::App for App {
-    fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         let theme = Theme::new(self.settings.mode, self.settings.accent);
         if self.applied_theme != Some((self.settings.mode, self.settings.accent)) {
             theme::apply(ctx, &theme);
             self.applied_theme = Some((self.settings.mode, self.settings.accent));
         }
+        #[cfg(windows)]
+        titlebar_theme(frame, theme.mode == Mode::Graphite, &mut self.titlebar_dark);
 
         let title = format!(
             "{}{} — PseudoRun",
@@ -809,42 +980,59 @@ impl eframe::App for App {
         self.handle_shortcuts(ctx);
 
         egui::TopBottomPanel::top("topbar")
-            .exact_height(46.0)
-            .frame(Frame::none().fill(theme.panel).inner_margin(Margin {
-                left: 16.0,
-                right: 12.0,
-                top: 0.0,
-                bottom: 0.0,
-            }))
-            .show(ctx, |ui| self.topbar_ui(ui, &theme));
+            .exact_height(theme::TOOLBAR_H)
+            .frame(Frame::none().fill(theme.bg))
+            .show(ctx, |ui| self.toolbar_ui(ui, &theme));
 
-        egui::SidePanel::right("inspector")
-            .exact_width(324.0)
+        egui::TopBottomPanel::bottom("statusbar")
+            .exact_height(theme::STATUS_H)
+            .frame(Frame::none().fill(theme.bg))
+            .show(ctx, |ui| self.statusbar_ui(ui, &theme));
+
+        let inspector = egui::SidePanel::right("inspector")
+            .exact_width(316.0)
             .resizable(false)
             .frame(
                 Frame::none()
-                    .fill(theme.panel)
-                    .inner_margin(Margin::symmetric(28.0, 16.0)),
+                    .fill(theme.bg)
+                    .inner_margin(Margin::symmetric(18.0, 0.0)),
             )
             .show(ctx, |ui| self.panel_ui(ui, &theme));
+        // One hairline separates the inspector from the editor and the console.
+        let seam = inspector.response.rect;
+        ctx.layer_painter(egui::LayerId::background()).vline(
+            seam.left() + 0.5,
+            seam.y_range(),
+            Stroke::new(1.0_f32, theme.hairline),
+        );
 
         let waiting_input = self
             .machine
             .as_ref()
             .map(|m| m.status == Status::WaitingInput)
             .unwrap_or(false);
-        let console_height = if self.console_open {
+        let console_target = if self.console_open {
             self.console_height
                 .min((ctx.screen_rect().height() * 0.6).max(160.0))
         } else if waiting_input {
-            84.0
+            86.0
         } else {
-            40.0
+            38.0
         };
+        // Collapsing and expanding is an accordion: the header stays put and the
+        // body grows out of it, instead of the whole strip teleporting.
+        let dt = ctx.input(|i| i.stable_dt).clamp(0.001, 0.05);
+        self.console_shown += (console_target - self.console_shown) * (1.0 - (-dt / 0.055).exp());
+        if (console_target - self.console_shown).abs() < 0.5 {
+            self.console_shown = console_target;
+        } else {
+            ctx.request_repaint();
+        }
+        let console_height = self.console_shown;
         egui::TopBottomPanel::bottom("console")
             .exact_height(console_height)
             .resizable(false)
-            .frame(Frame::none().fill(theme.panel))
+            .frame(Frame::none().fill(theme.bg))
             .show(ctx, |ui| {
                 self.console_ui(ui, &theme);
                 let r = ui.max_rect();
@@ -859,57 +1047,75 @@ impl eframe::App for App {
             egui::TopBottomPanel::bottom("scrubber")
                 .exact_height(44.0)
                 .resizable(false)
-                .frame(Frame::none().fill(theme.panel))
+                .frame(Frame::none().fill(theme.bg))
                 .show(ctx, |ui| self.scrubber_ui(ui, &theme));
         }
 
-        let central = Frame::none().fill(theme.bg);
         egui::CentralPanel::default()
-            .frame(central)
+            .frame(Frame::none().fill(theme.panel))
             .show(ctx, |ui| self.editor_ui(ui, &theme));
 
         self.show_toast(ctx, &theme);
     }
 }
 
-pub fn primary_button(label: &str, theme: &Theme) -> Button<'static> {
-    Button::new(
-        RichText::new(label.to_string())
-            .font(theme::semibold(12.5))
-            .color(theme.accent_text),
-    )
-    .fill(theme.accent)
-    .stroke(Stroke::NONE)
-    .rounding(Rounding::same(7.0))
-    .min_size(Vec2::new(0.0, 27.0))
+/// Windows draws the caption itself, so a light app in a dark-title-bar frame
+/// reads as unthemed. Match it to the mode; best effort on older Windows.
+#[cfg(windows)]
+fn titlebar_theme(frame: &eframe::Frame, dark: bool, applied: &mut Option<bool>) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    if *applied == Some(dark) {
+        return;
+    }
+    let Ok(handle) = frame.window_handle() else { return };
+    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        return;
+    };
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmSetWindowAttribute(hwnd: isize, attr: u32, value: *const i32, size: u32) -> i32;
+    }
+    // DWMWA_USE_IMMERSIVE_DARK_MODE, ignored on Windows 10 builds before 20H1.
+    const USE_DARK_MODE: u32 = 20;
+    let value: i32 = dark as i32;
+    let size = std::mem::size_of::<i32>() as u32;
+    unsafe {
+        DwmSetWindowAttribute(win32.hwnd.get(), USE_DARK_MODE, &value, size);
+    }
+    *applied = Some(dark);
 }
 
-pub fn soft_button(label: &str, theme: &Theme) -> Button<'static> {
-    Button::new(
-        RichText::new(label.to_string())
-            .font(theme::sans(12.5))
-            .color(theme.text),
-    )
-    .fill(theme.raised)
-    .stroke(Stroke::new(1.0_f32, theme.hairline))
-    .rounding(Rounding::same(7.0))
-    .min_size(Vec2::new(0.0, 27.0))
-}
-
+/// Two program steps joined by a connector: the mark reads at 22 px.
 fn logo(ui: &mut egui::Ui, theme: &Theme) {
-    let (response, painter) = ui.allocate_painter(Vec2::new(24.0, 26.0), Sense::hover());
+    let (response, painter) = ui.allocate_painter(Vec2::new(22.0, 22.0), Sense::hover());
     let r = response.rect;
     let a = theme.accent;
-    let top = Rect::from_center_size(r.center() + Vec2::new(-4.5, -5.5), Vec2::new(11.0, 7.0));
-    let bottom = Rect::from_center_size(r.center() + Vec2::new(4.5, 6.0), Vec2::new(11.0, 7.0));
-    painter.rect(top, Rounding::same(1.5), a, Stroke::NONE);
-    painter.rect(bottom, Rounding::same(1.5), a, Stroke::NONE);
+    let top = Rect::from_center_size(r.center() + Vec2::new(-4.0, -5.0), Vec2::new(11.0, 6.5));
+    let bottom = Rect::from_center_size(r.center() + Vec2::new(4.0, 5.5), Vec2::new(11.0, 6.5));
+    painter.rect(top, Rounding::same(2.0), a, Stroke::NONE);
+    painter.rect(bottom, Rounding::same(2.0), a, Stroke::NONE);
     let start = Pos2::new(top.center().x, top.bottom());
-    let elbow = Pos2::new(bottom.center().x, top.bottom() + 5.0);
-    painter.line_segment([start, elbow], Stroke::new(1.4_f32, a));
+    let elbow = Pos2::new(bottom.center().x, top.bottom() + 4.5);
+    painter.line_segment([start, elbow], Stroke::new(1.5_f32, a));
     painter.line_segment(
         [elbow, Pos2::new(bottom.center().x, bottom.top())],
-        Stroke::new(1.4_f32, a),
+        Stroke::new(1.5_f32, a),
+    );
+}
+
+fn status_text(ui: &mut egui::Ui, theme: &Theme, text: String) {
+    ui.label(
+        RichText::new(text)
+            .font(theme::mono(10.5))
+            .color(theme.muted),
+    );
+}
+
+fn status_sep(ui: &mut egui::Ui, theme: &Theme) {
+    ui.label(
+        RichText::new("·")
+            .font(theme::sans(10.5))
+            .color(theme::alpha(theme.faint, 150)),
     );
 }
 

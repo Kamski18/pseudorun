@@ -5,3 +5,5 @@
 .agents/
 .claude/
 skills-lock.json
+.impeccable/
+agent/

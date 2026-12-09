@@ -1,383 +1,420 @@
-use crate::app::App;
+use crate::app::{App, PanelTab};
+use crate::chrome::{self, Icon};
 use crate::interp::Status;
 use crate::theme::{self, Accent, Mode, Theme};
 use egui::{
-    Align, Button, Frame, Label, Layout, Margin, RichText, Rounding, ScrollArea, Sense, Stroke,
-    Vec2,
+    Frame, Label, Margin, RichText, Rounding, ScrollArea, Sense, Stroke, Vec2,
 };
 
-/// Vertical rhythm shared by every inspector section.
+/// Space between a section label and its content.
 const LABEL_GAP: f32 = 10.0;
 /// Space above and below a hairline between two sections.
-const SECTION_GAP: f32 = 18.0;
-/// Gap between the rows inside a list (variables, shortcuts, ...).
-const ROW_GAP: f32 = 6.0;
+const SECTION_GAP: f32 = 16.0;
 
 impl App {
     pub fn panel_ui(&mut self, ui: &mut egui::Ui, theme: &Theme) {
-        ui.label(
-            RichText::new("INSPECTOR")
-                .font(theme::semibold(9.5))
-                .color(theme.faint),
-        );
         ui.add_space(14.0);
+        let labels: Vec<&str> = PanelTab::ALL.iter().map(|tab| tab.label()).collect();
+        let selected = PanelTab::ALL
+            .iter()
+            .position(|tab| *tab == self.panel_tab)
+            .unwrap_or(0);
+        let width = ui.available_width();
+        if let Some(index) = chrome::segmented(ui, theme, width, 32.0, &labels, selected) {
+            self.panel_tab = PanelTab::ALL[index];
+        }
+        ui.add_space(16.0);
         ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                // Leave room for the floating scroll bar so text never runs under it.
-                ui.set_width((ui.available_width() - 10.0).max(80.0));
-
-                let mut state_rendered = self.problem_section(ui, theme);
-                state_rendered |= self.variables_section(ui, theme);
-                if state_rendered {
-                    section_break(ui, theme);
+                ui.set_width(ui.available_width());
+                match self.panel_tab {
+                    PanelTab::Variables => self.variables_tab(ui, theme),
+                    PanelTab::Reference => self.reference_tab(ui, theme),
+                    PanelTab::Settings => self.settings_tab(ui, theme),
                 }
-
-                self.reference_section(ui, theme);
-                section_break(ui, theme);
-                self.appearance_section(ui, theme);
-                section_break(ui, theme);
-                self.shortcuts_section(ui, theme);
-                ui.add_space(24.0);
+                ui.add_space(20.0);
             });
     }
 
-    fn problem_section(&mut self, ui: &mut egui::Ui, theme: &Theme) -> bool {
+    fn variables_tab(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         if let Some(problem) = &self.problem {
-            micro(ui, "PROBLEM", theme.error);
-            ui.add_space(LABEL_GAP);
+            problem_card(
+                ui,
+                theme,
+                format!("Line {}", problem.line),
+                &problem.message,
+                problem.hint(),
+            );
+            divider(ui, theme);
+        } else if let Some(machine) = &self.machine
+            && machine.status == Status::Error
+        {
+            let line = machine.error_line.unwrap_or(0);
+            let message = machine
+                .console
+                .iter()
+                .rev()
+                .find(|l| l.kind == crate::interp::LineKind::Error)
+                .map(|l| l.text.clone())
+                .unwrap_or_else(|| "Execution stopped.".to_string());
+            let prefix = format!("Line {line}: ");
+            let detail = message.strip_prefix(&prefix).unwrap_or(&message);
+            problem_card(
+                ui,
+                theme,
+                format!("Run stopped on line {line}"),
+                detail,
+                crate::prog::hint_for(detail),
+            );
+            divider(ui, theme);
+        }
+
+        let Some(machine) = &self.machine else {
             ui.label(
-                RichText::new(format!("Line {}", problem.line))
-                    .font(theme::semibold(10.0))
-                    .color(theme.error),
+                RichText::new("No variables yet")
+                    .font(theme::semibold(12.5))
+                    .color(theme.text),
             );
             ui.add_space(5.0);
             ui.label(
-                RichText::new(&problem.message)
-                    .font(theme::sans(11.8))
-                    .color(theme.text),
+                RichText::new("Run (F5) or step (F10) through the program and every value it creates appears here.")
+                    .font(theme::sans(11.5))
+                    .color(theme.muted),
             );
-            if let Some(hint) = problem.hint() {
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new(hint)
-                        .font(theme::sans(11.0))
-                        .color(theme.muted),
-                );
-            }
-            return true;
-        }
-        if let Some(machine) = &self.machine {
-            if machine.status == Status::Error {
-                let line = machine.error_line.unwrap_or(0);
-                let message = machine
-                    .console
-                    .iter()
-                    .rev()
-                    .find(|l| l.kind == crate::interp::LineKind::Error)
-                    .map(|l| l.text.clone())
-                    .unwrap_or_else(|| "Execution stopped.".to_string());
-                let prefix = format!("Line {line}: ");
-                let detail = message.strip_prefix(&prefix).unwrap_or(&message);
-                micro(ui, "RUN STOPPED", theme.error);
-                ui.add_space(LABEL_GAP);
-                ui.label(
-                    RichText::new(format!("Line {line}"))
-                        .font(theme::semibold(10.0))
-                        .color(theme.error),
-                );
-                ui.add_space(5.0);
-                ui.label(
-                    RichText::new(detail)
-                        .font(theme::sans(11.8))
-                        .color(theme.text),
-                );
-                if let Some(hint) = crate::prog::hint_for(detail) {
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new(hint)
-                            .font(theme::sans(11.0))
-                            .color(theme.muted),
-                    );
-                }
-                return true;
-            }
-        }
-        false
-    }
-
-    fn variables_section(&mut self, ui: &mut egui::Ui, theme: &Theme) -> bool {
-        let Some(machine) = &self.machine else {
-            return false;
+            return;
         };
-        micro(ui, "VARIABLES", theme.faint);
-        ui.add_space(LABEL_GAP);
+
         let rows = machine.variable_rows();
         if rows.is_empty() {
             ui.label(
-                RichText::new("No variables yet.")
+                RichText::new("This program keeps no values between steps.")
                     .font(theme::sans(11.5))
-                    .color(theme.faint),
+                    .color(theme.muted),
             );
         } else {
-            ScrollArea::vertical()
-                .max_height(170.0)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    for (name, ty, value) in rows {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(&name)
-                                    .font(theme::mono(11.5))
-                                    .color(theme.text),
-                            );
-                            ui.add_space(2.0);
-                            ui.label(
-                                RichText::new(ty.to_uppercase())
-                                    .font(theme::sans(8.2))
-                                    .color(theme.faint),
-                            );
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.add(
-                                    Label::new(
-                                        RichText::new(shorten(&value, 22))
-                                            .font(theme::mono(11.0))
-                                            .color(theme.muted),
-                                    )
-                                    .truncate(),
-                                );
-                            });
-                        });
-                        ui.add_space(ROW_GAP);
-                    }
-                });
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (name, ty, value) in rows {
+                chrome::row(
+                    ui,
+                    20.0,
+                    |ui| {
+                        ui.label(
+                            RichText::new(&name)
+                                .font(theme::mono(11.5))
+                                .color(theme.text),
+                        );
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(ty.to_uppercase())
+                                .font(theme::semibold(8.5))
+                                .color(theme.faint),
+                        );
+                    },
+                    |ui| {
+                        ui.add(
+                            Label::new(
+                                RichText::new(shorten(&value, 20))
+                                    .font(theme::mono(11.0))
+                                    .color(theme.muted),
+                            )
+                            .truncate(),
+                        );
+                    },
+                );
+                ui.add_space(5.0);
+            }
         }
         if machine.waiting.is_some() {
             ui.add_space(10.0);
-            ui.label(
-                RichText::new("Waiting for input in the console.")
-                    .font(theme::sans(10.5))
-                    .color(theme.warn),
-            );
-        }
-        true
-    }
-
-    fn reference_section(&mut self, ui: &mut egui::Ui, theme: &Theme) {
-        micro(ui, "QUICK REFERENCE", theme.faint);
-        ui.add_space(LABEL_GAP);
-        Frame::none()
-            .fill(theme.raised)
-            .rounding(Rounding::same(7.0))
-            .inner_margin(Margin::symmetric(12.0, 10.0))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 4.0;
-                for snippet in [
-                    "Start ... End",
-                    "Declare name, total",
-                    "Set total = 0",
-                    "String name = \"Ada\"",
-                    "Display \"Hi\", name",
-                    "Prompt \"Your name?\"",
-                    "Read name",
-                    "If x > 5 ... EndIf",
-                    "While x > 0 ... EndWhile",
-                    "For Integer i = 1 to 10",
-                    "  ...",
-                    "EndFor",
-                    "value = abs(-3) + min(2, 4)",
-                ] {
+            let waiting = |ui: &mut egui::Ui| {
+                ui.horizontal(|ui| {
+                    chrome::status_dot(ui, theme.warn);
+                    ui.add_space(5.0);
                     ui.label(
-                        RichText::new(snippet)
-                            .font(theme::mono(10.5))
-                            .color(theme.muted),
+                        RichText::new("Waiting for input in the console.")
+                            .font(theme::sans(10.5))
+                            .color(theme.warn),
                     );
-                }
-            });
-        ui.add_space(12.0);
-        for paragraph in [
-            "Else and ElseIf go between If and EndIf. Use & to join text, / to divide.",
-            "Press Enter after Start, If, For or While and the closing line is added for you.",
-        ] {
-            ui.label(
-                RichText::new(paragraph)
-                    .font(theme::sans(11.5))
-                    .color(theme.faint),
-            );
-            ui.add_space(8.0);
+                });
+            };
+            waiting(ui);
         }
     }
 
-    fn appearance_section(&mut self, ui: &mut egui::Ui, theme: &Theme) {
-        micro(ui, "APPEARANCE", theme.faint);
-        ui.add_space(LABEL_GAP);
-        let gap = 8.0;
-        let width = (ui.available_width() - gap) * 0.5;
-        ui.horizontal(|ui| {
-            for mode in Mode::ALL {
-                let selected = self.settings.mode == mode;
-                let resp = ui.add(
-                    Button::new(RichText::new(mode.label()).font(theme::sans(11.5)).color(
-                        if selected {
-                            theme.accent_text
-                        } else {
-                            theme.muted
-                        },
-                    ))
-                    .fill(if selected { theme.accent } else { theme.raised })
-                    .stroke(Stroke::new(
-                        1.0_f32,
-                        if selected {
-                            theme.accent
-                        } else {
-                            theme.hairline
-                        },
-                    ))
-                    .rounding(Rounding::same(6.0))
-                    .min_size(Vec2::new(width, 28.0)),
-                );
-                if resp.clicked() {
-                    self.settings.mode = mode;
-                }
+    fn reference_tab(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for (label, rows) in [
+            (
+                "Program",
+                &[
+                    ("Start", "block"),
+                    ("End", "block"),
+                    ("Display \"Total: \", total", "output"),
+                    ("Prompt \"Quantity?\"", "input"),
+                    ("Read quantity", "input"),
+                    ("// note", "comment"),
+                ][..],
+            ),
+            (
+                "Values",
+                &[
+                    ("Integer count = 0", "declare"),
+                    ("total = price * quantity", "assign"),
+                    ("\"Hello, \" & name", "join text"),
+                    ("If total >= 100 AND ok", "test"),
+                    ("ElseIf, Else, EndIf", "branch"),
+                ][..],
+            ),
+            (
+                "Loops",
+                &[
+                    ("While x > 0", "loop"),
+                    ("For Integer i = 1 to 10", "counted"),
+                    ("Next", "end loop"),
+                ][..],
+            ),
+            (
+                "Functions",
+                &[
+                    ("abs  floor  ceil  round", "maths"),
+                    ("sqrt  min  max  len", "maths"),
+                ][..],
+            ),
+        ] {
+            section_label(ui, theme, label);
+            ui.add_space(8.0);
+            for (snippet, kind) in rows {
+                reference_row(ui, theme, snippet, kind);
             }
-        });
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            for accent in Accent::ALL {
-                let selected = self.settings.accent == accent;
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(30.0, 28.0), Sense::click());
-                let center = rect.center();
-                let color = accent.color(self.settings.mode);
-                ui.painter().circle_filled(center, 7.0, color);
-                if selected {
-                    ui.painter()
-                        .circle_stroke(center, 10.0, Stroke::new(1.5_f32, theme.text));
-                } else if resp.hovered() {
-                    ui.painter()
-                        .circle_stroke(center, 10.0, Stroke::new(1.0_f32, theme.faint));
-                }
-                if resp.clicked() {
-                    self.settings.accent = accent;
-                }
-                resp.on_hover_text(accent.label());
-            }
-        });
+            ui.add_space(16.0);
+        }
 
-        ui.add_space(24.0);
-        micro(ui, "EDITOR", theme.faint);
+        divider(ui, theme);
+        ui.label(
+            RichText::new("Enter after Start, If, For or While adds the closing line for you.")
+                .font(theme::sans(11.5))
+                .color(theme.muted),
+        );
+    }
+
+    fn settings_tab(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        section_label(ui, theme, "Appearance");
         ui.add_space(LABEL_GAP);
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Code font")
-                    .font(theme::sans(11.0))
-                    .color(theme.muted),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let labels: Vec<&str> = Mode::ALL.iter().map(|mode| mode.label()).collect();
+        let selected = Mode::ALL
+            .iter()
+            .position(|mode| *mode == self.settings.mode)
+            .unwrap_or(0);
+        let width = ui.available_width();
+        if let Some(index) = chrome::segmented(ui, theme, width, 32.0, &labels, selected) {
+            self.settings.mode = Mode::ALL[index];
+        }
+
+        ui.add_space(12.0);
+        let accent_name = self.settings.accent.label();
+        chrome::row(
+            ui,
+            28.0,
+            |ui| {
+                for accent in Accent::ALL {
+                    let selected = self.settings.accent == accent;
+                    let (rect, response) =
+                        ui.allocate_exact_size(Vec2::new(32.0, 28.0), Sense::click());
+                    let center = rect.center();
+                    let color = accent.color(self.settings.mode);
+                    ui.painter().circle_filled(center, 7.5, color);
+                    if selected {
+                        ui.painter()
+                            .circle_stroke(center, 10.5, Stroke::new(1.0_f32, theme.text));
+                    } else if response.hovered() {
+                        ui.painter()
+                            .circle_stroke(center, 11.0, Stroke::new(1.0_f32, theme.hairline));
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if response.clicked() {
+                        self.settings.accent = accent;
+                    }
+                    response.on_hover_text(accent.label());
+                    ui.add_space(2.0);
+                }
+            },
+            |ui| {
+                ui.label(
+                    RichText::new(accent_name)
+                        .font(theme::sans(10.5))
+                        .color(theme.muted),
+                );
+            },
+        );
+
+        divider(ui, theme);
+        section_label(ui, theme, "Editor");
+        ui.add_space(LABEL_GAP);
+        chrome::row(
+            ui,
+            30.0,
+            |ui| {
+                ui.label(
+                    RichText::new("Line numbers")
+                        .font(theme::sans(12.0))
+                        .color(theme.text),
+                );
+            },
+            |ui| {
+                chrome::toggle(ui, theme, &mut self.settings.show_line_numbers);
+            },
+        );
+        ui.add_space(6.0);
+        chrome::row(
+            ui,
+            30.0,
+            |ui| {
+                ui.label(
+                    RichText::new("Font size")
+                        .font(theme::sans(12.0))
+                        .color(theme.text),
+                );
+            },
+            |ui| {
+                chrome::stepper(ui, theme, &mut self.settings.editor_font, 12.0..=18.0, 0.5);
+            },
+        );
+        ui.add_space(6.0);
+        let font_name = self
+            .custom_font_name
+            .clone()
+            .unwrap_or_else(|| "IBM Plex Mono".to_string());
+        chrome::row(
+            ui,
+            30.0,
+            |ui| {
+                ui.label(
+                    RichText::new("Code font")
+                        .font(theme::sans(12.0))
+                        .color(theme.text),
+                );
+            },
+            |ui| {
+                if chrome::soft_button(ui, theme, "Import", Vec2::new(62.0, 26.0), true)
+                    .on_hover_text("Load a .ttf or .otf for the editor")
+                    .clicked()
+                {
+                    self.import_editor_font(ui.ctx());
+                }
                 if self.custom_font_name.is_some()
-                    && ui
-                        .add(
-                            Button::new(
-                                RichText::new("Default")
-                                    .font(theme::sans(10.5))
-                                    .color(theme.muted),
-                            )
-                            .frame(false),
-                        )
+                    && chrome::soft_button(ui, theme, "Reset", Vec2::new(58.0, 26.0), true)
                         .on_hover_text("Back to IBM Plex Mono")
                         .clicked()
                 {
                     crate::theme::install_fonts(ui.ctx());
                     self.custom_font_name = None;
                 }
-                if ui
-                    .add(
-                        Button::new(
-                            RichText::new("Import…")
-                                .font(theme::sans(10.5))
-                                .color(theme.text),
-                        )
-                        .fill(theme.raised)
-                        .stroke(Stroke::new(1.0_f32, theme.hairline))
-                        .rounding(Rounding::same(5.0)),
-                    )
-                    .on_hover_text("Load a .ttf or .otf for the editor")
-                    .clicked()
-                {
-                    self.import_editor_font(ui.ctx());
-                }
-            });
-        });
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new(
-                self.custom_font_name
-                    .clone()
-                    .unwrap_or_else(|| "IBM Plex Mono".to_string()),
-            )
-            .font(theme::sans(10.5))
-            .color(theme.faint),
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(font_name)
+                        .font(theme::sans(10.5))
+                        .color(theme.faint),
+                );
+            },
         );
-        ui.add_space(10.0);
-        ui.checkbox(
-            &mut self.settings.show_line_numbers,
-            RichText::new("Line numbers").font(theme::sans(11.5)),
-        );
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Font size")
-                    .font(theme::sans(11.0))
-                    .color(theme.muted),
-            );
-            ui.add(
-                egui::Slider::new(&mut self.settings.editor_font, 12.0..=18.0)
-                    .step_by(0.5)
-                    .show_value(false)
-                    .trailing_fill(true),
-            );
-            ui.label(
-                RichText::new(format!("{:.1}", self.settings.editor_font))
-                    .font(theme::mono(10.0))
-                    .color(theme.faint),
-            );
-        });
-    }
 
-    fn shortcuts_section(&mut self, ui: &mut egui::Ui, theme: &Theme) {
-        micro(ui, "SHORTCUTS", theme.faint);
+        divider(ui, theme);
+        section_label(ui, theme, "Shortcuts");
         ui.add_space(LABEL_GAP);
         for (keys, action) in [
             ("F5", "Run"),
             ("F10", "Step one line"),
-            ("Tab", "Indent (Shift+Tab dedents)"),
+            ("Tab", "Indent, or next hint"),
             ("Ctrl+Space", "Autocomplete"),
-            ("Tab", "Next autocomplete pick"),
             ("Ctrl+S", "Save"),
-            ("Ctrl+Z", "Undo in editor"),
             ("Ctrl+O", "Open"),
         ] {
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(keys)
-                        .font(theme::mono(10.0))
-                        .color(theme.text),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            chrome::row(
+                ui,
+                22.0,
+                |ui| {
+                    ui.label(
+                        RichText::new(keys)
+                            .font(theme::mono(10.5))
+                            .color(theme.text),
+                    );
+                },
+                |ui| {
                     ui.label(
                         RichText::new(action)
-                            .font(theme::sans(10.5))
-                            .color(theme.faint),
+                            .font(theme::sans(11.0))
+                            .color(theme.muted),
                     );
-                });
-            });
-            ui.add_space(ROW_GAP);
+                },
+            );
+            ui.add_space(4.0);
         }
     }
 }
 
-fn section_break(ui: &mut egui::Ui, theme: &Theme) {
+fn problem_card(ui: &mut egui::Ui, theme: &Theme, title: String, message: &str, hint: Option<&str>) {
+    Frame::none()
+        .fill(theme.error_soft)
+        .stroke(Stroke::new(1.0_f32, theme::alpha(theme.error, 80)))
+        .rounding(Rounding::same(theme::RADIUS_PANE))
+        .inner_margin(Margin::symmetric(13.0, 12.0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                chrome::paint(ui.painter(), rect, Icon::Problem, theme.error);
+                ui.add_space(3.0);
+                ui.label(
+                    RichText::new(title)
+                        .font(theme::semibold(11.5))
+                        .color(theme.error),
+                );
+            });
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(message)
+                    .font(theme::sans(11.8))
+                    .color(theme.text),
+            );
+            if let Some(hint) = hint {
+                ui.add_space(7.0);
+                ui.label(
+                    RichText::new(hint)
+                        .font(theme::sans(11.0))
+                        .color(theme.muted),
+                );
+            }
+        });
+}
+
+fn reference_row(ui: &mut egui::Ui, theme: &Theme, snippet: &str, kind: &str) {
+    chrome::row(
+        ui,
+        20.0,
+        |ui| {
+            ui.label(
+                RichText::new(snippet)
+                    .font(theme::mono(10.5))
+                    .color(theme.text),
+            );
+        },
+        |ui| {
+            ui.label(
+                RichText::new(kind)
+                    .font(theme::sans(9.5))
+                    .color(theme.faint),
+            );
+        },
+    );
+    ui.add_space(6.0);
+}
+
+fn section_label(ui: &mut egui::Ui, theme: &Theme, text: &str) {
+    chrome::overline(ui, theme, text);
+}
+
+fn divider(ui: &mut egui::Ui, theme: &Theme) {
     ui.add_space(SECTION_GAP);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
     ui.painter().hline(
@@ -386,14 +423,6 @@ fn section_break(ui: &mut egui::Ui, theme: &Theme) {
         Stroke::new(1.0_f32, theme.hairline),
     );
     ui.add_space(SECTION_GAP);
-}
-
-fn micro(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
-    ui.label(
-        RichText::new(text)
-            .font(crate::theme::semibold(9.0))
-            .color(color),
-    );
 }
 
 fn shorten(text: &str, max: usize) -> String {

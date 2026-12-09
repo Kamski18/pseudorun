@@ -1,9 +1,9 @@
 use crate::app::App;
+use crate::chrome::{self, Icon};
 use crate::interp::{LineKind, Status};
-use crate::theme::{self, Theme};
+use crate::theme::{self, Theme, RADIUS_CONTROL};
 use egui::{
-    Align, Button, Frame, Key, Label, Layout, Margin, RichText, Rounding, ScrollArea, Sense,
-    Stroke, TextEdit, Vec2,
+    Align, Frame, Key, Layout, Margin, RichText, Rounding, ScrollArea, Sense, Stroke, TextEdit, Vec2,
 };
 
 impl App {
@@ -11,117 +11,99 @@ impl App {
         if self.console_open {
             self.console_resize(ui);
         }
-        ui.set_min_height(ui.available_height());
         let waiting = self
             .machine
             .as_ref()
             .map(|m| m.status == Status::WaitingInput)
             .unwrap_or(false);
-
-        let (status, status_color) = match &self.machine {
-            None => ("IDLE", theme.faint),
-            Some(m) => match m.status {
-                Status::Running if self.continuous => ("RUNNING", theme.ok),
-                Status::Running if m.steps == 0 => ("READY", theme.warn),
-                Status::Running => ("PAUSED", theme.warn),
-                Status::WaitingInput => ("INPUT NEEDED", theme.warn),
-                Status::Finished => ("FINISHED", theme.ok),
-                Status::Error => ("ERROR", theme.error),
-            },
-        };
+        let (status, status_color) = self.status_label(theme);
         let steps = self.machine.as_ref().map(|m| m.steps).unwrap_or(0);
         let line_count = self.machine.as_ref().map(|m| m.console.len()).unwrap_or(0);
 
-        ui.add_space(7.0);
-        ui.horizontal(|ui| {
-            ui.add_space(14.0);
-            let (dot, _) = ui.allocate_exact_size(Vec2::splat(7.0), Sense::hover());
-            ui.painter().circle_filled(dot.center(), 3.0, status_color);
-            ui.label(
-                RichText::new("CONSOLE")
-                    .font(theme::semibold(9.5))
-                    .color(theme.faint),
-            );
-            ui.label(
-                RichText::new(status)
-                    .font(theme::semibold(9.5))
-                    .color(status_color),
-            );
-            if self.machine.is_some() {
-                let unit = if steps == 1 { "step" } else { "steps" };
-                ui.label(
-                    RichText::new(format!("· {steps} {unit}"))
-                        .font(theme::mono(9.5))
-                        .color(theme.faint),
-                );
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_space(10.0);
-                let clear = ui.add_enabled(
-                    line_count > 0,
-                    Button::new(
-                        RichText::new("Clear")
+        let header = ui
+            .allocate_ui_with_layout(
+                Vec2::new(ui.available_width(), 36.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.add_space(theme::EDGE);
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                    chrome::paint(ui.painter(), rect, Icon::Terminal, theme.muted);
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new("Console")
+                            .font(theme::semibold(11.5))
+                            .color(theme.text),
+                    );
+                    ui.add_space(10.0);
+                    chrome::status_dot(ui, status_color);
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(status)
                             .font(theme::sans(10.5))
-                            .color(theme.muted),
-                    )
-                    .frame(false)
-                    .rounding(Rounding::same(4.0)),
-                );
-                if clear.on_hover_text("Clear console output").clicked() {
-                    if let Some(m) = &mut self.machine {
-                        m.console.clear();
+                            .color(status_color),
+                    );
+                    if self.machine.is_some() {
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new(format!("{steps} steps"))
+                                .font(theme::mono(10.0))
+                                .color(theme.faint),
+                        );
                     }
-                }
-                let toggle = if self.console_open {
-                    "Shrink"
-                } else {
-                    "Expand"
-                };
-                let hint = if self.console_open {
-                    "Shrink the console back to just its header"
-                } else {
-                    "Expand the console again"
-                };
-                if ui
-                    .add(
-                        Button::new(
-                            RichText::new(toggle)
-                                .font(theme::sans(10.5))
-                                .color(theme.muted),
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.add_space(theme::EDGE - 6.0);
+                        let toggle = if self.console_open {
+                            Icon::ChevronDown
+                        } else {
+                            Icon::ChevronUp
+                        };
+                        let hint = if self.console_open {
+                            "Collapse the console to its header"
+                        } else {
+                            "Expand the console"
+                        };
+                        if chrome::icon_button(ui, theme, toggle, hint, true).clicked() {
+                            self.console_open = !self.console_open;
+                        }
+                        if chrome::icon_button(
+                            ui,
+                            theme,
+                            Icon::Trash,
+                            "Clear the console output",
+                            line_count > 0,
                         )
-                        .frame(false)
-                        .rounding(Rounding::same(4.0)),
-                    )
-                    .on_hover_text(hint)
-                    .clicked()
-                {
-                    self.console_open = !self.console_open;
-                }
-            });
-        });
-
-        let separator_y = ui.max_rect().top() + 33.0;
+                        .clicked()
+                        {
+                            if let Some(m) = &mut self.machine {
+                                m.console.clear();
+                            }
+                        }
+                    });
+                },
+            )
+            .response
+            .rect;
         ui.painter().hline(
             ui.max_rect().x_range(),
-            separator_y,
+            header.bottom() - 0.5,
             Stroke::new(1.0_f32, theme.hairline),
         );
-        ui.add_space(6.0);
 
         if !self.console_open {
             if waiting {
+                ui.add_space(6.0);
                 self.input_row(ui, theme);
             }
             return;
         }
 
-        let input_h = if waiting { 38.0 } else { 0.0 };
-        let body_height = (ui.available_height() - input_h - 8.0).max(30.0);
+        let input_h = if waiting { 48.0 } else { 0.0 };
+        let body_height = (ui.available_height() - input_h - 12.0).max(30.0);
         Frame::none()
             .inner_margin(Margin {
-                left: 14.0,
-                right: 14.0,
-                top: 3.0,
+                left: theme::EDGE,
+                right: theme::EDGE,
+                top: 8.0,
                 bottom: 2.0,
             })
             .show(ui, |ui| {
@@ -131,15 +113,50 @@ impl App {
                     .map(|m| m.console.is_empty())
                     .unwrap_or(true);
                 if empty {
-                    let hint = if self.machine.is_some() {
-                        "No output yet."
-                    } else {
-                        "Run the program to see output here."
-                    };
-                    ui.label(
-                        RichText::new(hint)
-                            .font(theme::sans(11.5))
-                            .color(theme.faint),
+                    // The one quiet, composed moment: before the first run.
+                    let height = ui.available_height().max(40.0);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(ui.available_width(), height),
+                        Layout::top_down(Align::Center),
+                        |ui| {
+                            ui.add_space((height * 0.5 - 36.0).max(2.0));
+                            let (rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                            chrome::paint(
+                                ui.painter(),
+                                rect,
+                                Icon::Terminal,
+                                theme::alpha(theme.faint, 200),
+                            );
+                            ui.add_space(7.0);
+                            ui.label(
+                                RichText::new("Output appears here as the program runs.")
+                                    .font(theme::sans(11.5))
+                                    .color(theme.muted),
+                            );
+                            ui.add_space(9.0);
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(180.0, 20.0),
+                                Layout::left_to_right(Align::Center),
+                                |ui| {
+                                    chrome::keycap(ui, theme, "F5");
+                                    ui.add_space(5.0);
+                                    ui.label(
+                                        RichText::new("Run")
+                                            .font(theme::sans(10.5))
+                                            .color(theme.faint),
+                                    );
+                                    ui.add_space(14.0);
+                                    chrome::keycap(ui, theme, "F10");
+                                    ui.add_space(5.0);
+                                    ui.label(
+                                        RichText::new("Step")
+                                            .font(theme::sans(10.5))
+                                            .color(theme.faint),
+                                    );
+                                },
+                            );
+                        },
                     );
                     return;
                 }
@@ -152,7 +169,7 @@ impl App {
                     .stick_to_bottom(true)
                     .max_height(body_height)
                     .auto_shrink([false, false])
-                    .show_rows(ui, 18.0, lines.len(), |ui, range| {
+                    .show_rows(ui, 19.0, lines.len(), |ui, range| {
                         for i in range {
                             let line = &lines[i];
                             let color = match line.kind {
@@ -160,7 +177,7 @@ impl App {
                                 LineKind::Error => theme.error,
                             };
                             ui.add(
-                                Label::new(
+                                egui::Label::new(
                                     RichText::new(line.text.clone())
                                         .font(theme::mono(12.0))
                                         .color(color),
@@ -173,6 +190,7 @@ impl App {
             });
 
         if waiting {
+            ui.add_space(4.0);
             self.input_row(ui, theme);
         }
     }
@@ -190,50 +208,56 @@ impl App {
         };
 
         Frame::none()
-            .fill(theme.raised)
             .inner_margin(Margin {
-                left: 14.0,
-                right: 14.0,
-                top: 4.0,
-                bottom: 6.0,
+                left: theme::EDGE,
+                right: theme::EDGE,
+                top: 0.0,
+                bottom: 8.0,
             })
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("›")
-                            .font(theme::semibold(14.0))
-                            .color(theme.accent),
-                    );
-                    ui.label(
-                        RichText::new(&prompt)
-                            .font(theme::mono(11.5))
-                            .color(theme.text),
-                    );
-                    let response = ui.add(
-                        TextEdit::singleline(&mut self.input_text)
-                            .id(egui::Id::new("console_input"))
-                            .font(theme::mono(12.0))
-                            .hint_text("type a value and press Enter")
-                            .desired_width((ui.available_width() - 52.0).max(80.0))
-                            .margin(Vec2::new(7.0, 4.0)),
-                    );
-                    if self.focus_input {
-                        response.request_focus();
-                        self.focus_input = false;
-                    }
-                    // A single-line TextEdit gives up focus when Enter is pressed, so the
-                    // key arrives together with `lost_focus` rather than `has_focus`.
-                    if (response.lost_focus() || response.has_focus())
-                        && ui.input(|i| i.key_pressed(Key::Enter))
-                    {
-                        self.submit_console_input();
-                    }
-                    ui.label(
-                        RichText::new("Enter")
-                            .font(theme::sans(9.5))
-                            .color(theme.faint),
-                    );
-                });
+                Frame::none()
+                    .fill(theme.panel)
+                    .stroke(Stroke::new(1.0_f32, theme.hairline))
+                    .rounding(Rounding::same(RADIUS_CONTROL))
+                    .inner_margin(Margin::symmetric(10.0, 6.0))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("›")
+                                    .font(theme::semibold(13.0))
+                                    .color(theme.accent),
+                            );
+                            ui.add_space(2.0);
+                            ui.label(
+                                RichText::new(&prompt)
+                                    .font(theme::mono(11.5))
+                                    .color(theme.muted),
+                            );
+                            ui.add_space(8.0);
+                            let response = ui.add(
+                                TextEdit::singleline(&mut self.input_text)
+                                    .id(egui::Id::new("console_input"))
+                                    .font(theme::mono(12.0))
+                                    .hint_text("type a value")
+                                    .desired_width((ui.available_width() - 50.0).max(80.0))
+                                    .frame(false)
+                                    .margin(Vec2::new(0.0, 3.0)),
+                            );
+                            if self.focus_input {
+                                response.request_focus();
+                                self.focus_input = false;
+                            }
+                            // A single-line TextEdit gives up focus when Enter is pressed, so the
+                            // key arrives together with `lost_focus` rather than `has_focus`.
+                            if (response.lost_focus() || response.has_focus())
+                                && ui.input(|i| i.key_pressed(Key::Enter))
+                            {
+                                self.submit_console_input();
+                            }
+                            chrome::keycap(ui, theme, "Enter");
+                        });
+                    });
             });
     }
 
@@ -248,6 +272,8 @@ impl App {
         if response.dragged() {
             let max = (ui.ctx().screen_rect().height() * 0.6).max(200.0);
             self.console_height = (self.console_height - response.drag_delta().y).clamp(120.0, max);
+            // A drag tracks the pointer 1:1, with no easing lag behind it.
+            self.console_shown = self.console_height;
         }
     }
 

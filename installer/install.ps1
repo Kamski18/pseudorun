@@ -3,7 +3,7 @@ param([switch]$Uninstall)
 
 $ErrorActionPreference = "Stop"
 $appName = "PseudoRun"
-$version = "1.0.3"
+$version = "1.1.0"
 $installDir = Join-Path $env:LOCALAPPDATA "Programs\$appName"
 $startMenu = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"
 $shortcut = Join-Path $startMenu "$appName.lnk"
@@ -20,6 +20,7 @@ if ($Uninstall) {
 
 New-Item -ItemType Directory -Force -Path $installDir | Out-Null
 Copy-Item (Join-Path $PSScriptRoot "$appName.exe") $installDir -Force
+Copy-Item (Join-Path $PSScriptRoot "install.ps1") $installDir -Force
 
 $target = Join-Path $installDir "$appName.exe"
 $shell = New-Object -ComObject WScript.Shell
