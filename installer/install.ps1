@@ -3,7 +3,7 @@ param([switch]$Uninstall)
 
 $ErrorActionPreference = "Stop"
 $appName = "PseudoRun"
-$version = "1.1.1"
+$version = "1.1.2"
 $installDir = Join-Path $env:LOCALAPPDATA "Programs\$appName"
 $startMenu = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"
 $shortcut = Join-Path $startMenu "$appName.lnk"
