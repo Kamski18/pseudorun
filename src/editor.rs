@@ -245,6 +245,7 @@ impl App {
         let enter = ui.input(|i| {
             i.key_pressed(Key::Enter) && !i.modifiers.shift && !i.modifiers.ctrl && !i.modifiers.alt
         });
+        let before_source = self.source.clone();
         let mut output = None;
         ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -337,8 +338,20 @@ impl App {
         let Some(raw) = output else { return };
         let mut cursor = raw.cursor;
         let mut suppress = false;
+        let mut pair_adjusted = false;
         if raw.changed {
-            if enter && raw.focused && self.completion.is_none() {
+            let mut adjusted = false;
+            if !enter && raw.focused {
+                if let Some(index) = cursor {
+                    if let Some((fixed, next)) = auto_close_pair(&before_source, &self.source, index) {
+                        self.source = fixed;
+                        cursor = Some(next);
+                        adjusted = true;
+                    }
+                }
+            }
+            pair_adjusted = adjusted;
+            if !adjusted && enter && raw.focused && self.completion.is_none() {
                 if let Some(index) = cursor {
                     if let Some(next) = self.auto_format_after_enter(index) {
                         cursor = Some(next);
@@ -353,7 +366,7 @@ impl App {
         } else if self.cursor.0 > self.line_count() {
             self.cursor = (self.line_count(), 1);
         }
-        if suppress {
+        if suppress || pair_adjusted {
             if let Some(index) = cursor {
                 set_editor_cursor(ui.ctx(), editor_id, index);
             }
@@ -1049,6 +1062,71 @@ fn completion_offers(prefix: &str, types: &[(String, &'static str)]) -> Vec<Offe
 }
 
 /// Enter after an opener adds its body indent and closing line; other lines keep their indent.
+fn insert_at(text: &str, index: usize, add: &str) -> String {
+    let byte = char_to_byte(text, index);
+    let mut out = String::with_capacity(text.len() + add.len());
+    out.push_str(&text[..byte]);
+    out.push_str(add);
+    out.push_str(&text[byte..]);
+    out
+}
+
+/// Adds the closing partner when the user types "(" or a quote, and steps over
+/// a closing character that is already in the text. Returns the new text and
+/// the new cursor position.
+fn auto_close_pair(before: &str, after: &str, cursor: usize) -> Option<(String, usize)> {
+    let b_len = before.chars().count();
+    let a_len = after.chars().count();
+    if a_len != b_len + 1 || cursor == 0 || cursor > a_len {
+        return None;
+    }
+    let inserted = cursor - 1;
+    let byte = char_to_byte(after, inserted);
+    if after[..byte] != before[..char_to_byte(before, inserted)]
+        || after[char_to_byte(after, cursor)..] != before[char_to_byte(before, inserted)..]
+    {
+        return None;
+    }
+    let ch = after[byte..].chars().next()?;
+    let next = after[char_to_byte(after, cursor)..].chars().next();
+    match ch {
+        '(' => {
+            if next == Some(')') {
+                return None;
+            }
+            Some((insert_at(after, cursor, ")"), cursor))
+        }
+        ')' => {
+            if next != Some(')') {
+                return None;
+            }
+            // Drop the typed copy and step over the one already there.
+            let end = char_to_byte(after, cursor);
+            let mut fixed = String::with_capacity(after.len());
+            fixed.push_str(&after[..byte]);
+            fixed.push_str(&after[end..]);
+            Some((fixed, cursor))
+        }
+        '"' | '\'' => {
+            let line_start = after[..byte].rfind('\n').map(|i| i + 1).unwrap_or(0);
+            let open = after[line_start..byte].chars().filter(|&c| c == ch).count() % 2 == 1;
+            if open {
+                // Closing a string: step over the quote if it is already there.
+                if next == Some(ch) {
+                    Some((after.to_string(), cursor + 1))
+                } else {
+                    None
+                }
+            } else if next == Some(ch) {
+                None
+            } else {
+                Some((insert_at(after, cursor, &ch.to_string()), cursor))
+            }
+        }
+        _ => None,
+    }
+}
+
 fn auto_format(source: &str, cursor: usize) -> Option<(String, usize)> {
     let byte = char_to_byte(source, cursor);
     if byte == 0 || source.as_bytes().get(byte - 1) != Some(&b'\n') {
@@ -1292,6 +1370,32 @@ pub(crate) fn source_types(source: &str) -> Vec<(String, &'static str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_pairs_parens_and_quotes() {
+        // Open paren adds the closing one and keeps the caret inside.
+        let (out, at) = auto_close_pair("Display ", "Display (", 9).unwrap();
+        assert_eq!(out, "Display ()");
+        assert_eq!(at, 9);
+        // Paren with a closing one already there is left alone.
+        assert!(auto_close_pair("Display ", "Display ()", 9).is_none());
+        // Typing the closing paren steps over the existing one.
+        let (out, at) = auto_close_pair("Display ()", "Display ())", 10).unwrap();
+        assert_eq!(out, "Display ()");
+        assert_eq!(at, 10);
+        // Opening quote adds its partner.
+        let (out, at) = auto_close_pair("Display ", "Display \"", 9).unwrap();
+        assert_eq!(out, "Display \"\"");
+        assert_eq!(at, 9);
+        // A quote that closes an open string does not get a partner.
+        assert!(auto_close_pair("Display \"hi", "Display \"hi\"", 12).is_none());
+        // A quote typed just before an existing quote steps over it.
+        let (out, at) = auto_close_pair("Display \"hi\"", "Display \"hi\"\"", 12).unwrap();
+        assert_eq!(out, "Display \"hi\"\"");
+        assert_eq!(at, 13);
+        // Normal letters are not touched.
+        assert!(auto_close_pair("Displa", "Display", 7).is_none());
+    }
 
     #[test]
     fn auto_closes_blocks_with_indented_body() {
