@@ -148,30 +148,34 @@ impl App {
             (
                 "Program",
                 &[
-                    ("Start", "block"),
-                    ("End", "block"),
-                    ("Display \"Total: \", total", "output"),
-                    ("Prompt \"Quantity?\"", "input"),
-                    ("Read quantity", "input"),
+                    ("START", "block"),
+                    ("END", "block"),
+                    ("DISPLAY \"Total: \", total", "output"),
+                    ("PROMPT \"Quantity? \"", "input"),
+                    ("READ quantity", "input"),
+                    ("DISPLAY \"Done\", newline", "output"),
                     ("// note", "comment"),
                 ][..],
             ),
             (
                 "Values",
                 &[
-                    ("Integer count = 0", "declare"),
+                    ("DECLARE count, total", "declare"),
+                    ("SET count = 0", "assign"),
                     ("total = price * quantity", "assign"),
-                    ("\"Hello, \" & name", "join text"),
-                    ("If total >= 100 AND ok", "test"),
-                    ("ElseIf, Else, EndIf", "branch"),
+                    ("\"Hello, \" + name", "join text"),
+                    ("IF (total >= 100) AND ok", "test"),
+                    ("ELSE IF, ELSE, ENDIF", "branch"),
                 ][..],
             ),
             (
                 "Loops",
                 &[
-                    ("While x > 0", "loop"),
-                    ("For Integer i = 1 to 10", "counted"),
-                    ("Next", "end loop"),
+                    ("WHILE x > 0", "loop"),
+                    ("ENDWHILE", "end loop"),
+                    ("FOR i = 1 TO 10, Step 1", "counted"),
+                    ("FOR (i = 1; i <= 10; i++)", "counted"),
+                    ("ENDFOR", "end loop"),
                 ][..],
             ),
             (
@@ -192,7 +196,7 @@ impl App {
 
         divider(ui, theme);
         ui.label(
-            RichText::new("Enter after Start, If, For or While adds the closing line for you.")
+            RichText::new("Enter after START, IF, FOR or WHILE adds the closing line for you.")
                 .font(theme::sans(11.5))
                 .color(theme.muted),
         );

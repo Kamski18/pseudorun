@@ -15,12 +15,15 @@ use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 
-pub const SAMPLE: &str = "// PseudoRun - write pseudocode, then Run or Step.
-// Tab indents. Autocomplete appears as you type.
-// Enter after Start, If, For or While adds the closing line.
-
-Output \"Hello, world!\"
-";
+pub const SAMPLE: &str = concat!(
+    "// PseudoRun - write pseudocode, then Run or Step.\n",
+    "// Tab indents. Autocomplete appears as you type.\n",
+    "// Enter after START, IF, FOR or WHILE adds the closing line.\n",
+    "\n",
+    "START\n",
+    "\tDISPLAY \"Hello, world!\"\n",
+    "END\n",
+);
 
 pub(crate) const CLOTHING_STORE: &str = concat!(
     "Start\n",
@@ -91,22 +94,25 @@ pub(crate) const CLOTHING_STORE: &str = concat!(
 );
 
 pub const EXAMPLES: &[(&str, &str)] = &[
-    ("Hello, world!", "Output \"Hello, world!\"\n"),
+    (
+        "Hello, world!",
+        "START\n\tDISPLAY \"Hello, world!\"\nEND\n",
+    ),
     (
         "Sum 1 to 10",
-        "Integer total = 0\n\nFor Integer i = 1 to 10\n	total = total + i\nEndFor\n\nOutput \"Sum 1 to 10 = \" & total\n",
+        "START\n\tDECLARE total, i\n\n\tSET total = 0\n\n\tFOR i = 1 TO 10, Step 1\n\t\ttotal = total + i\n\tENDFOR\n\n\tDISPLAY \"Sum 1 to 10 = \", total\nEND\n",
     ),
     (
         "FizzBuzz",
-        "For Integer n = 1 to 15\n	If n % 15 = 0\n		Output \"FizzBuzz\"\n	ElseIf n % 3 = 0\n		Output \"Fizz\"\n	ElseIf n % 5 = 0\n		Output \"Buzz\"\n	Else\n		Output n\n	EndIf\nEndFor\n",
+        "START\n\tDECLARE n\n\n\tFOR (n = 1; n <= 15; n++)\n\t\tIF (n % 15 == 0)\n\t\t\tDISPLAY \"FizzBuzz\"\n\t\tELSE IF (n % 3 == 0)\n\t\t\tDISPLAY \"Fizz\"\n\t\tELSE IF (n % 5 == 0)\n\t\t\tDISPLAY \"Buzz\"\n\t\tELSE\n\t\t\tDISPLAY n\n\t\tENDIF\n\tENDFOR\nEND\n",
     ),
     (
         "Ask for a name",
-        "Input \"Your name? \", name\nOutput \"Hello, \" & name & \"!\"\n",
+        "START\n\tDECLARE name\n\n\tPROMPT \"Your name? \"\n\tREAD name\n\tDISPLAY \"Hello, \" + name + \"!\"\nEND\n",
     ),
     (
         "Countdown",
-        "Integer n = 5\n\nWhile n > 0\n	Output n\n	n = n - 1\nEndWhile\n\nOutput \"Liftoff!\"\n",
+        "START\n\tDECLARE n\n\n\tSET n = 5\n\tWHILE n > 0\n\t\tDISPLAY n\n\t\tn = n - 1\n\tENDWHILE\n\n\tDISPLAY \"Liftoff!\"\nEND\n",
     ),
     ("Online clothing store", CLOTHING_STORE),
 ];

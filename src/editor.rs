@@ -23,6 +23,7 @@ const KEYWORDS: &[&str] = &[
     "step",
     "next",
     "endfor",
+    "newline",
     "output",
     "print",
     "display",
@@ -66,8 +67,8 @@ const COMPLETIONS: &[(&str, &str)] = &[
     ("While", "block"),
     ("EndWhile", "term"),
     ("For", "block"),
-    ("Next", "term"),
     ("EndFor", "term"),
+    ("Next", "term"),
     ("Integer", "type"),
     ("Real", "type"),
     ("String", "type"),
@@ -79,6 +80,7 @@ const COMPLETIONS: &[(&str, &str)] = &[
     ("False", "value"),
     ("To", "keyword"),
     ("Step", "keyword"),
+    ("Newline", "keyword"),
     ("Abs", "function"),
     ("Floor", "function"),
     ("Ceil", "function"),
@@ -1080,7 +1082,7 @@ fn auto_format(source: &str, cursor: usize) -> Option<(String, usize)> {
         "start" => (true, Some("End")),
         "if" => (true, Some("EndIf")),
         "while" => (true, Some("EndWhile")),
-        "for" => (true, Some("Next")),
+        "for" => (true, Some("EndFor")),
         "else" | "elseif" => (true, None),
         "end" | "endif" | "endwhile" | "endfor" | "next" => (false, None),
         _ => (false, None),
@@ -1235,7 +1237,13 @@ fn record_for(rest: &str, map: &mut Vec<(String, &'static str)>) {
             header = rest[first.len()..].trim_start();
         }
     }
-    let name = header.split('=').next().unwrap_or("").trim();
+    // C-style headers start with `(i = 1; ...`.
+    let name = header
+        .trim_start_matches('(')
+        .split('=')
+        .next()
+        .unwrap_or("")
+        .trim();
     put_type(map, name, Some(ty.unwrap_or("Integer")));
 }
 
@@ -1298,7 +1306,7 @@ mod tests {
 
         let source = "For Integer i = 1 to 5\n";
         let (out, _) = auto_format(source, source.chars().count()).unwrap();
-        assert_eq!(out, "For Integer i = 1 to 5\n\t\nNext");
+        assert_eq!(out, "For Integer i = 1 to 5\n\t\nEndFor");
     }
 
     #[test]

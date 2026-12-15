@@ -116,6 +116,7 @@ enum Tok {
     LParen,
     RParen,
     Comma,
+    Semi,
 }
 
 fn lex(src: &str) -> Result<Vec<Tok>, String> {
@@ -199,8 +200,29 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
             continue;
         }
         match c {
-            '+' | '-' | '*' | '/' | '%' | '^' | '&' => {
+            '+' | '-' | '*' | '/' | '%' | '^' => {
                 out.push(Tok::Op(c));
+                i += 1;
+            }
+            '&' => {
+                if chars.get(i + 1) == Some(&'&') {
+                    out.push(Tok::And);
+                    i += 2;
+                } else {
+                    out.push(Tok::Op('&'));
+                    i += 1;
+                }
+            }
+            '|' => {
+                if chars.get(i + 1) == Some(&'|') {
+                    out.push(Tok::Or);
+                    i += 2;
+                } else {
+                    return Err("unexpected character `|`".to_string());
+                }
+            }
+            ';' => {
+                out.push(Tok::Semi);
                 i += 1;
             }
             '=' => {
@@ -530,6 +552,10 @@ fn binary(op: BinOp, lhs: Value, rhs: Value) -> Result<Value, String> {
         };
         return Ok(Value::Bool(if op == Eq { eq } else { !eq }));
     }
+    // Syllabus style: "Day " + days joins text; numbers still add normally.
+    if op == Add && (matches!(lhs, Value::Text(_)) || matches!(rhs, Value::Text(_))) {
+        return Ok(Value::Text(format!("{}{}", lhs.display(), rhs.display())));
+    }
     if matches!(op, Lt | Le | Gt | Ge) {
         let ord = match (&lhs, &rhs) {
             (Value::Num(a), Value::Num(b)) => a.partial_cmp(b),
@@ -740,8 +766,10 @@ pub struct ForHeader {
     pub name: String,
     pub ty: Option<DeclTy>,
     pub start: Expr,
-    pub end: Expr,
+    pub end: Option<Expr>,
     pub step: Option<Expr>,
+    /// Set for C-style headers like `FOR (i = 1; i <= n; i++)`.
+    pub cond: Option<Expr>,
 }
 
 fn top_level_index(toks: &[Tok], from: usize, word: &str) -> Option<usize> {
@@ -763,6 +791,28 @@ pub fn parse_for(src: &str) -> Result<ForHeader, String> {
     if matches!(toks.first(), Some(Tok::Ident(w)) if w.eq_ignore_ascii_case("for")) {
         i = 1;
     }
+
+    let mut semis = Vec::new();
+    let mut depth = 0i32;
+    for (idx, t) in toks.iter().enumerate().skip(i) {
+        match t {
+            Tok::LParen => depth += 1,
+            Tok::RParen => depth -= 1,
+            Tok::Semi if depth == 0 => semis.push(idx),
+            _ => {}
+        }
+    }
+    if !semis.is_empty() {
+        if semis.len() != 2 {
+            return Err("expected `for (i = 1; i <= n; i++)`".to_string());
+        }
+        return parse_c_for(
+            &toks[i..semis[0]],
+            &toks[semis[0] + 1..semis[1]],
+            &toks[semis[1] + 1..],
+        );
+    }
+
     let mut ty = None;
     if let Some(Tok::Ident(word)) = toks.get(i) {
         ty = DeclTy::from_name(word);
@@ -772,7 +822,7 @@ pub fn parse_for(src: &str) -> Result<ForHeader, String> {
     }
     let name = match toks.get(i) {
         Some(Tok::Ident(n)) => n.clone(),
-        _ => return Err("expected a loop variable, e.g. Integer i = 1 to 10".to_string()),
+        _ => return Err("expected a loop variable, e.g. i = 1 to 10".to_string()),
     };
     i += 1;
     if !matches!(toks.get(i), Some(Tok::Cmp(Cmp::Eq))) {
@@ -785,18 +835,53 @@ pub fn parse_for(src: &str) -> Result<ForHeader, String> {
     i = to_idx + 1;
     let step_idx = top_level_index(&toks, i, "step");
     let (end, step) = match step_idx {
-        Some(s) => (
-            parse_slice(&toks[i..s])?,
-            Some(parse_slice(&toks[s + 1..])?),
-        ),
+        Some(s) => {
+            // `1 TO n, Step 1` has a comma before Step.
+            let end_end = if s > 0 && matches!(toks.get(s - 1), Some(Tok::Comma)) {
+                s - 1
+            } else {
+                s
+            };
+            (
+                parse_slice(&toks[i..end_end])?,
+                Some(parse_slice(&toks[s + 1..])?),
+            )
+        }
         None => (parse_slice(&toks[i..])?, None),
     };
     Ok(ForHeader {
         name,
         ty,
         start,
-        end,
+        end: Some(end),
         step,
+        cond: None,
+    })
+}
+
+fn parse_c_for(init: &[Tok], cond: &[Tok], update: &[Tok]) -> Result<ForHeader, String> {
+    let name = match init.first() {
+        Some(Tok::Ident(n)) => n.clone(),
+        _ => return Err("expected a loop variable, e.g. (i = 1; i <= n; i++)".to_string()),
+    };
+    if !matches!(init.get(1), Some(Tok::Cmp(Cmp::Eq))) {
+        return Err("expected `=` after the loop variable".to_string());
+    }
+    let start = parse_slice(&init[2..])?;
+    let cond = parse_slice(cond)?;
+    // shortcut: only name++ / name-- updates; add += when a syllabus loop needs it
+    let step = match update {
+        [Tok::Ident(w), Tok::Op('+'), Tok::Op('+')] if w.eq_ignore_ascii_case(&name) => 1.0,
+        [Tok::Ident(w), Tok::Op('-'), Tok::Op('-')] if w.eq_ignore_ascii_case(&name) => -1.0,
+        _ => return Err(format!("expected `{name}++` or `{name}--` to end the loop header")),
+    };
+    Ok(ForHeader {
+        name,
+        ty: None,
+        start,
+        end: None,
+        step: Some(Expr::Lit(Value::Num(step))),
+        cond: Some(cond),
     })
 }
 
@@ -847,7 +932,7 @@ mod tests {
     #[test]
     fn errors_are_plain_language() {
         assert!(parse("1 +").is_err());
-        assert!(eval(&parse("x + name").unwrap(), &vars()).is_err());
+        assert!(eval(&parse("x - name").unwrap(), &vars()).is_err());
         assert!(eval(&parse("1 / 0").unwrap(), &vars()).is_err());
         assert!(eval(&parse("sqrt(-1)").unwrap(), &vars()).is_err());
     }
@@ -888,7 +973,37 @@ mod tests {
         assert!(f.step.is_some());
 
         let f = parse_for("i = 1 to max").unwrap();
-        assert!(matches!(f.end, Expr::Var(ref n) if n == "max"));
+        assert!(matches!(f.end, Some(Expr::Var(ref n)) if n == "max"));
         assert!(parse_for("i = 1").is_err());
+    }
+
+    #[test]
+    fn syllabus_for_headers() {
+        let f = parse_for("i = 1 TO n, Step 1").unwrap();
+        assert_eq!(f.name, "i");
+        assert!(matches!(f.end, Some(Expr::Var(ref n)) if n == "n"));
+        assert!(matches!(f.step, Some(Expr::Lit(Value::Num(s))) if s == 1.0));
+        assert!(f.cond.is_none());
+
+        let f = parse_for("days = 1; days <= totalDay; days++").unwrap();
+        assert_eq!(f.name, "days");
+        assert!(f.cond.is_some());
+        assert!(matches!(f.step, Some(Expr::Lit(Value::Num(s))) if s == 1.0));
+
+        let f = parse_for("i = 10; i >= 1; i--").unwrap();
+        assert!(matches!(f.step, Some(Expr::Lit(Value::Num(s))) if s == -1.0));
+
+        assert!(parse_for("i = 1; i <= 4; i + 2").is_err());
+    }
+
+    #[test]
+    fn syllabus_operators_and_text_join() {
+        assert_eq!(run("4 > 1 && 2 < 3"), Value::Bool(true));
+        assert_eq!(run("false || ok"), Value::Bool(true));
+        assert_eq!(
+            run("\"Day \" + 3 + \" - meals\""),
+            Value::Text("Day 3 - meals".to_string())
+        );
+        assert_eq!(run("1 + 2"), Value::Num(3.0));
     }
 }

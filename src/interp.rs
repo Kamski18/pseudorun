@@ -264,21 +264,26 @@ impl Machine {
                 name,
                 end,
                 step,
+                cond,
                 target,
             } => {
                 let current = self
                     .var(name)
                     .ok_or_else(|| format!("the loop variable `{name}` is not defined"))?
                     .num()?;
-                let end = expr::eval(end, &self.vars)?.num()?;
-                let step = expr::eval(step, &self.vars)?.num()?;
-                if step == 0.0 {
-                    return Err("the For step cannot be zero".to_string());
-                }
-                let keep = if step > 0.0 {
-                    current <= end
+                let keep = if let Some(cond) = cond {
+                    expr::eval(cond, &self.vars)?.boolean()?
                 } else {
-                    current >= end
+                    let end = expr::eval(end, &self.vars)?.num()?;
+                    let step = expr::eval(step, &self.vars)?.num()?;
+                    if step == 0.0 {
+                        return Err("the For step cannot be zero".to_string());
+                    }
+                    if step > 0.0 {
+                        current <= end
+                    } else {
+                        current >= end
+                    }
                 };
                 self.pc = if keep { self.pc + 1 } else { *target };
             }

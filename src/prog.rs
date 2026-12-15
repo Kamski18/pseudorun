@@ -19,9 +19,9 @@ impl Problem {
 pub fn hint_for(message: &str) -> Option<&'static str> {
     let m = message.to_ascii_lowercase();
     Some(if m.contains("don't understand this line") {
-        "Check the first word for a typo. A line starts with Start, Declare, Set, Display, Prompt, Read, If, While, For, or `name = value`."
+        "Check the first word for a typo. A line starts with START, DECLARE, SET, DISPLAY, PROMPT, READ, IF, WHILE, FOR, or `name = value`."
     } else if m.contains("missing its") {
-        "Every block that opens needs a closing line: Start ends with End, If with EndIf, While with EndWhile, For with Next."
+        "Every block that opens needs a closing line: Start ends with End, If with EndIf, While with EndWhile, For with EndFor."
     } else if m.contains("without a matching") {
         "This closing line has no opening block above it. Remove it, or add the If / While / For it belongs to."
     } else if m.contains("needs a condition") {
@@ -107,6 +107,7 @@ pub enum Op {
         name: String,
         end: Expr,
         step: Expr,
+        cond: Option<Expr>,
         target: usize,
     },
     ForNext {
@@ -155,6 +156,7 @@ enum StmtKind {
         start: Expr,
         end: Expr,
         step: Expr,
+        cond: Option<Expr>,
         body: Vec<Stmt>,
     },
 }
@@ -527,10 +529,11 @@ impl LineParser {
         let header = expr::parse_for(header_text)
             .map_err(|e| problem(line, format!("in the For header: {e}")))?;
         let step = header.step.unwrap_or(Expr::Lit(expr::Value::Num(1.0)));
+        let end = header.end.unwrap_or(Expr::Lit(expr::Value::Num(0.0)));
         self.pos += 1;
-        let (body, end) = self.parse_block(&[EndKind::EndFor], Some((line, "For")))?;
-        if !matches!(end, Some(BlockEnd::EndFor)) {
-            return Err(problem(line, "This For is missing its Next or EndFor."));
+        let (body, end_block) = self.parse_block(&[EndKind::EndFor], Some((line, "For")))?;
+        if !matches!(end_block, Some(BlockEnd::EndFor)) {
+            return Err(problem(line, "This For is missing its EndFor."));
         }
         Ok(Stmt {
             line,
@@ -538,8 +541,9 @@ impl LineParser {
                 name: header.name,
                 ty: header.ty,
                 start: header.start,
-                end: header.end,
+                end,
                 step,
+                cond: header.cond,
                 body,
             },
         })
@@ -637,6 +641,27 @@ impl LineParser {
                 });
             }
         }
+        let step = text
+            .trim()
+            .strip_suffix("++")
+            .map(|n| (n, BinOp::Add))
+            .or_else(|| text.trim().strip_suffix("--").map(|n| (n, BinOp::Sub)));
+        if let Some((name, op)) = step {
+            let name = name.trim();
+            if expr::is_identifier(name) {
+                return Ok(Stmt {
+                    line,
+                    kind: StmtKind::Assign {
+                        name: name.to_string(),
+                        expr: Expr::Bin(
+                            op,
+                            Box::new(Expr::Var(name.to_string())),
+                            Box::new(Expr::Lit(Value::Num(1.0))),
+                        ),
+                    },
+                });
+            }
+        }
         if let Ok((name, e)) = expr::parse_assignment(text) {
             return Ok(Stmt {
                 line,
@@ -662,11 +687,21 @@ fn parse_condition(rest: &str, line: usize, kind: &str) -> Result<Expr, Problem>
 /// `Display a, b` prints its values on one line, separated by spaces.
 fn parse_output(rest: &str, line: usize) -> Result<Expr, Problem> {
     let mut exprs = Vec::new();
+    let mut newline = false;
     for part in split_top_level_commas(rest) {
-        if part.trim().is_empty() {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        // Each Display already ends its line, so `newline` only marks one here.
+        if part.eq_ignore_ascii_case("newline") {
+            newline = true;
             continue;
         }
         exprs.push(parse_expr(part, line, "something to print")?);
+    }
+    if exprs.is_empty() && newline {
+        return Ok(Expr::Lit(Value::Text(String::new())));
     }
     let mut iter = exprs.into_iter();
     let Some(mut expr) = iter.next() else {
@@ -834,6 +869,7 @@ fn compile_stmt(stmt: &Stmt, code: &mut Vec<Instr>) {
             start,
             end,
             step,
+            cond,
             body,
         } => {
             code.push(Instr {
@@ -851,6 +887,7 @@ fn compile_stmt(stmt: &Stmt, code: &mut Vec<Instr>) {
                     name: name.clone(),
                     end: end.clone(),
                     step: step.clone(),
+                    cond: cond.clone(),
                     target: 0,
                 },
                 line,
@@ -1078,6 +1115,43 @@ END
                 .iter()
                 .any(|i| matches!(i.op, Op::Input { .. }))
         );
+    }
+
+    #[test]
+    fn syllabus_programs_run() {
+        use crate::interp::{Machine, Status};
+        let program = parse(concat!(
+            "START\n",
+            "DECLARE days, totalDay\n",
+            "SET totalDay = 3\n",
+            "FOR (days = 1; days <= totalDay; days++)\n",
+            "  DISPLAY \"Day \" + days + \" - Number of meals consumed: \"\n",
+            "ENDFOR\n",
+            "FOR i = 1 TO 2, Step 1\n",
+            "  DISPLAY \"Hi\", newline\n",
+            "ENDFOR\n",
+            "WHILE (days < 6) && (totalDay != 0)\n",
+            "  days++\n",
+            "ENDWHILE\n",
+            "DISPLAY newline\n",
+            "END\n",
+        ));
+        let mut m = Machine::new(program.unwrap());
+        m.run(1000);
+        assert_eq!(m.status, Status::Finished, "{:?}", m.console);
+        let lines: Vec<&str> = m.console.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(
+            lines,
+            vec![
+                "Day 1 - Number of meals consumed: ",
+                "Day 2 - Number of meals consumed: ",
+                "Day 3 - Number of meals consumed: ",
+                "Hi",
+                "Hi",
+                "",
+            ]
+        );
+        assert_eq!(m.vars.get("days"), Some(&Value::Num(6.0)));
     }
 
     #[test]

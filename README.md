@@ -6,7 +6,7 @@ Built in Rust with an immediate-mode UI, so it starts instantly and stays respon
 
 ## Features
 
-- **Runs pseudocode directly** — Start/End, Declare, Set, Prompt/Read, Display, If/ElseIf/Else, While, For, and assignment.
+- **Runs pseudocode directly** — START/END, DECLARE, SET, PROMPT/READ, DISPLAY, IF/ELSE IF/ELSE/ENDIF, WHILE/ENDWHILE, FOR/ENDFOR (including C-style `FOR (i = 1; i <= n; i++)` and `FOR i = 1 TO n, Step 1`), and assignment.
 - **Step or run** — execute one line at a time (F10) or straight through (F5), with the active line highlighted. After a run, a progress bar under the editor lets you drag back through every step you have taken.
 - **Export** — save the program as pseudocode or as a PDF that keeps the editor's font and syntax colours.
 - **Console with input** — prompts pause the program and accept typed values; the console can be shrunk to a single line.
@@ -29,28 +29,32 @@ Requirements: 64-bit Windows 10 or 11. The installer is not code-signed, so Smar
 3. When the console asks for input, type a value and press Enter.
 
 ```text
-Start
-Declare price, quantity, total
-Set price = 59.00
-Prompt "How many?"
-Read quantity
+START
+DECLARE price, quantity, total
+SET price = 59.00
+PROMPT "How many? "
+READ quantity
 total = price * quantity
-Display "Total: RM", total
-End
+DISPLAY "Total: RM", total
+END
 ```
 
 ## Language reference
 
+The syntax follows the CSC121 pseudocode format. Keywords ignore case, so `FOR`, `For` and `for` are the same.
+
 | Purpose | Syntax |
 | --- | --- |
-| Block | `Start ... End`, `If ... EndIf`, `While ... EndWhile`, `For ... Next` |
-| Declare | `Declare name, total` or `Integer count = 0` |
-| Assign | `total = price * quantity` |
-| Display | `Display "Total: RM", total` |
-| Input | `Prompt "Your name?"`, then `Read name` |
-| Conditions | `If total >= 100 AND discount = 0` |
+| Block | `START ... END`, `IF ... ELSE IF ... ELSE ... ENDIF`, `WHILE ... ENDWHILE`, `FOR ... ENDFOR` |
+| Declare | `DECLARE name, total` or `Integer count = 0` |
+| Assign | `SET total = price * quantity`, `total = price * quantity`, or `count++` |
+| Display | `DISPLAY "Total: RM", total`, `DISPLAY "Done", newline` |
+| Input | `PROMPT "Your name? "`, then `READ name` |
+| Counted loop | `FOR i = 1 TO 10, Step 1` ... `ENDFOR` |
+| Counted loop (C style) | `FOR (i = 1; i <= 10; i++)` ... `ENDFOR` |
+| Condition | `IF (total >= 100) AND ok`, `WHILE (attempts < 3) && (password != "admin123")` |
 
-Text can use `"double"` or `'single'` quotes, `&` joins text, and `//` starts a comment. Variable names ignore case.
+Text can use `"double"` or `'single'` quotes. `+` (or `&`) joins text, so `"Day " + days` works. `newline` can be listed in a `DISPLAY` line. Use `AND`, `OR`, `NOT` or `&&`, `||`, `!`. `//` starts a comment. Variable names ignore case.
 
 ## Keyboard
 
